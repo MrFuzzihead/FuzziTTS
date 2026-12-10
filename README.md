@@ -98,12 +98,30 @@ npm start
 |                     |                                                                 |
 |---------------------|-----------------------------------------------------------------|
 | `GET /say?text=...` | Synthesize text. Optional `lang`, `voice`, `format`.            |
+| `POST /say`         | Synthesize from a JSON object (`{ "text": ... }`) or a `text/plain` body. Query parameters also work; body fields win. |
+| `GET /voices`       | JSON list of installed voices.                                  |
 | `GET /healthz`      | Readiness probe. `200` when the default voice is usable; `503` when it is missing or the prewarmed worker could not start. |
-| `GET /info`         | JSON: supported formats, limits, and installed voices.          |
+| `GET /info`         | JSON: supported formats, limits, cache stats, and installed voices. |
 
 `format` is one of `dfpwm` (default), `pcm_u8`, or `pcm_s8`. All output is
-48 kHz mono. Responses include `X-Voice`, `X-Format`, `X-Sample-Rate`, and
-`X-Text-Length`.
+48 kHz mono. Responses include `X-Voice`, `X-Format`, `X-Sample-Rate`,
+`X-Text-Length`, and `X-Cache` (`MISS`, `HIT`, `SHARED`, or `BYPASS`).
+
+```bash
+# POST accepts JSON with the same parameters as the query string.
+curl -X POST http://localhost:8080/say \
+  -H 'content-type: application/json' \
+  -d '{"text":"hello","voice":"ryan"}' --output hello.dfpwm
+
+# Plain text is also accepted.
+curl -X POST http://localhost:8080/say \
+  -H 'content-type: text/plain' \
+  --data 'hello' --output hello.dfpwm
+```
+
+Completed responses are cached by `(voice, format, text)`. Identical requests
+already in flight share one synthesis (`X-Cache: SHARED`); later identical
+requests are served from memory (`X-Cache: HIT`). Set `CACHE=0` to disable.
 
 `MAX_TEXT` is enforced, not silently truncated: an oversized request gets
 `413 text too long`. Other failures use a short plain-text body and a status
@@ -111,9 +129,9 @@ code the client can act on:
 
 | Status | Meaning |
 |--------|---------|
-| `400`  | Missing/blank text, bad format, bad parameter. |
+| `400`  | Missing/blank text, bad format, bad parameter, malformed JSON. |
 | `404`  | Unknown language or voice. |
-| `413`  | Text exceeds `MAX_TEXT`. |
+| `413`  | Text exceeds `MAX_TEXT`, or the request body is too large. |
 | `502`  | Piper or ffmpeg failed before/while producing audio. |
 | `503`  | Voice not installed, queue full, queue timeout, or shutting down. |
 | `504`  | Synthesis exceeded `SYNTH_TIMEOUT_MS`. |
@@ -121,7 +139,8 @@ code the client can act on:
 Voice lookup accepts a full id (`en_US-amy-low`), `lang/voice` (`en/ryan`),
 `lang_REGION/voice` (`en_US/amy`), a language or region (`en`, `en_US`), or a
 unique bare name (`amy`). An explicit `lang` prevents a cross-language
-fallback: `?lang=de&voice=amy` is a `404`, not English audio.
+fallback: `?lang=de&voice=amy` is a `404`, not English audio. Installed voices
+are discovered from the model directory at startup; `GET /voices` lists them.
 
 See [`PIPER_TTS_CC.md`](./PIPER_TTS_CC.md) for the design details and
 troubleshooting.
@@ -146,8 +165,8 @@ troubleshooting.
 
 ## Configuration
 
-| Env var             | Default    | Meaning |
-|---------------------|------------|---------|
+| Env var                 | Default    | Meaning |
+|-------------------------|------------|---------|
 | `HOST`              | `0.0.0.0`  | Bind address. Use `127.0.0.1` to restrict to the host. |
 | `PORT`              | `8080`     | HTTP listen port. |
 | `PIPER_BIN`         | `piper`    | Piper executable. |
@@ -160,13 +179,18 @@ troubleshooting.
 | `SYNTH_TIMEOUT_MS`  | `120000`   | Total request deadline (queue + synth + streaming). |
 | `PREWARM`           | `1`        | Keep a warm default-voice worker. Set `0` to save RAM. |
 | `DEFAULT_VOICE`     | `en`       | Voice alias prewarmed and checked by `/healthz`. |
+| `CACHE`             | `1`        | Cache completed responses by voice/format/text. |
+| `CACHE_MAX_BYTES`   | `33554432` | Total cache size in bytes. |
+| `CACHE_MAX_ENTRY_BYTES` | `8388608` | Largest clip that will be cached; larger clips still stream. |
+| `CACHE_TTL_MS`      | `3600000`  | Cache entry lifetime. |
 
 Each installed voice needs both `<voice>.onnx` and `<voice>.onnx.json`. The
-service reads the sample rate from the config and marks a voice unavailable if
-either file is missing. The known voices are listed in `DEFAULT_VOICE_FILES`
-(`src/voices.js`); to add one, add its filename there and place the pair in
-`PIPER_MODEL_DIR`. The registry derives `lang/name`, region, full-id, and
-unique bare-name aliases from the filename.
+service reads the sample rate from the config, discovers models in
+`PIPER_MODEL_DIR` at startup, and marks a voice unavailable if either file is
+missing. The default `en` alias is pinned in `DEFAULT_VOICE_FILES`
+(`src/voices.js`); if that voice is missing, the registry falls back to another
+installed voice for the same language/region. The registry derives
+`lang/name`, region, full-id, and unique bare-name aliases from the filename.
 
 > `PREWARM=1` keeps one extra model loaded so the first request skips the
 > model-load wait. On a memory-constrained host, set `PREWARM=0`.
@@ -180,8 +204,9 @@ npm test
 
 The suite uses fake `piper`/`ffmpeg` child processes, so it does not need voice
 models or ffmpeg installed. It covers sequential and concurrent requests, voice
-resolution, validation, queue/timeout behavior, aborts, health, and a small
-sequential/concurrent performance check.
+resolution and discovery, `GET`/`POST` input handling, cache hits and
+single-flight coalescing, validation, queue/timeout behavior, aborts, health,
+and a small sequential/concurrent performance check.
 
 ## License
 

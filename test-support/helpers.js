@@ -137,6 +137,7 @@ export async function startTestServer({
   return {
     baseUrl: `http://127.0.0.1:${port}`,
     server,
+    app,
     runtime,
     config,
     registry,

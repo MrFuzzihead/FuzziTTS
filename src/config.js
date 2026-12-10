@@ -66,5 +66,15 @@ export function loadConfig(env = process.env, { cwd = process.cwd() } = {}) {
     synthTimeoutMs: readInt(env, "SYNTH_TIMEOUT_MS", 120_000, { min: 1, max: 3_600_000 }),
     prewarm: readBool(env, "PREWARM", true),
     defaultVoice: env.DEFAULT_VOICE || "en",
+    cache: readBool(env, "CACHE", true),
+    cacheMaxBytes: readInt(env, "CACHE_MAX_BYTES", 32 * 1024 * 1024, {
+      min: 0,
+      max: 1024 * 1024 * 1024,
+    }),
+    cacheMaxEntryBytes: readInt(env, "CACHE_MAX_ENTRY_BYTES", 8 * 1024 * 1024, {
+      min: 0,
+      max: 1024 * 1024 * 1024,
+    }),
+    cacheTtlMs: readInt(env, "CACHE_TTL_MS", 3_600_000, { min: 0, max: 86_400_000 }),
   };
 }

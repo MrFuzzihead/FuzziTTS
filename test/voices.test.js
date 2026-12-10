@@ -22,6 +22,7 @@ function makeRegistry({ missing = [], rates = {} } = {}) {
       const rateKey = Object.keys(rates).find((needle) => configPath.includes(needle));
       return JSON.stringify({ audio: { sample_rate: rateKey ? rates[rateKey] : 22050 } });
     },
+    readdir: () => [],
     logger,
   });
   return { registry, logger };
@@ -111,11 +112,94 @@ test("an unreadable config marks the voice unavailable", () => {
       if (configPath.includes("amy")) throw new Error("boom");
       return JSON.stringify({ audio: { sample_rate: 22050 } });
     },
+    readdir: () => [],
     logger,
   });
-  const result = registry.resolve({ lang: "en" });
+  const result = registry.resolve({ lang: "en", voice: "amy", langExplicit: true });
   assert.equal(result.error?.status, 503);
   assert.match(result.error.message, /config unreadable/);
+});
+
+test("discovers additional voices from the model directory", () => {
+  const logger = makeLogger();
+  const registry = loadVoices({
+    modelDir: "/models",
+    voiceFiles: { en: "en_US-amy-low.onnx" },
+    exists: () => true,
+    readFile: (configPath) =>
+      JSON.stringify({
+        audio: { sample_rate: configPath.includes("alba") ? 16000 : 22050 },
+      }),
+    readdir: () => [
+      "en_US-amy-low.onnx",
+      "en_US-ryan-high.onnx",
+      "en_GB-alba-medium.onnx",
+      "it_IT-paola-medium.onnx",
+      "notes.txt",
+      "en_US-amy-low.onnx.json",
+    ],
+    logger,
+  });
+  assert.equal(registry.resolve({ lang: "en", voice: "ryan" }).voice.id, "en_US-ryan-high");
+  assert.equal(registry.resolve({ lang: "en_GB" }).voice.id, "en_GB-alba-medium");
+  assert.equal(registry.resolve({ lang: "en", voice: "alba" }).voice.sampleRate, 16000);
+  assert.equal(registry.resolve({ lang: "it" }).voice.id, "it_IT-paola-medium");
+  assert.equal(registry.resolve({ lang: "en" }).voice.id, "en_US-amy-low");
+});
+
+test("falls back to another installed voice when the default is missing", () => {
+  const logger = makeLogger();
+  const registry = loadVoices({
+    modelDir: "/models",
+    voiceFiles: { en: "en_US-amy-low.onnx", "en/amy": "en_US-amy-low.onnx" },
+    exists: (filePath) => !filePath.includes("amy"),
+    readFile: () => JSON.stringify({ audio: { sample_rate: 22050 } }),
+    readdir: () => ["en_US-ryan-high.onnx"],
+    logger,
+  });
+  const fallback = registry.resolve({ lang: "en" });
+  assert.equal(fallback.voice?.id, "en_US-ryan-high");
+  assert.equal(registry.resolve({ lang: "en_US" }).voice?.id, "en_US-ryan-high");
+  assert.ok(
+    logger.entries.some(
+      (entry) => entry.level === "warn" && /default voice en is unavailable/.test(entry.message),
+    ),
+  );
+  const explicit = registry.resolve({ lang: "en", voice: "amy", langExplicit: true });
+  assert.equal(explicit.error?.status, 503);
+});
+
+test("falls back for a discovered-only language default", () => {
+  const logger = makeLogger();
+  const registry = loadVoices({
+    modelDir: "/models",
+    voiceFiles: {},
+    exists: (filePath) => !filePath.includes("aaaa"),
+    readFile: () => JSON.stringify({ audio: { sample_rate: 22050 } }),
+    readdir: () => ["it_IT-aaaa-medium.onnx", "it_IT-bbbb-medium.onnx"],
+    logger,
+  });
+  assert.equal(registry.resolve({ lang: "it" }).voice.id, "it_IT-bbbb-medium");
+});
+
+test("a missing model directory is handled gracefully", () => {
+  const logger = makeLogger();
+  const registry = loadVoices({
+    modelDir: "/nope",
+    voiceFiles: { en: "en_US-amy-low.onnx" },
+    exists: () => false,
+    readFile: () => {
+      throw new Error("nope");
+    },
+    readdir: () => {
+      const error = new Error("not found");
+      error.code = "ENOENT";
+      throw error;
+    },
+    logger,
+  });
+  assert.equal(registry.resolve({ lang: "en" }).error?.status, 503);
+  assert.ok(logger.entries.some((entry) => /voice directory not found/.test(entry.message)));
 });
 
 test("parseModelFile handles standard and nonstandard names", () => {

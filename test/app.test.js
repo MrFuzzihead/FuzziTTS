@@ -8,6 +8,7 @@ import {
   startTestServer,
   waitFor,
 } from "../test-support/helpers.js";
+import { DEFAULT_VOICE_FILES } from "../src/voices.js";
 
 test("sequential requests each get their own audio", async (t) => {
   const server = await startTestServer({ env: { MAX_CONCURRENCY: "1", PREWARM: "1" } });
@@ -111,7 +112,10 @@ test("unknown voices and prototype keys are 404", async (t) => {
 test("a configured but missing voice returns 503", async (t) => {
   const modelFiles = { ...DEFAULT_TEST_MODELS };
   delete modelFiles["fr_FR-siwis-medium.onnx"];
-  const server = await startTestServer({ modelFiles });
+  const server = await startTestServer({
+    modelFiles,
+    voiceFiles: { ...DEFAULT_VOICE_FILES, fr: "fr_FR-siwis-medium.onnx" },
+  });
   t.after(() => server.close());
 
   const response = await fetch(sayUrl(server, { text: "bonjour", lang: "fr" }));
@@ -252,7 +256,177 @@ test("info lists formats and voices; unknown routes are 404", async (t) => {
   const info = await (await fetch(`${server.baseUrl}/info`)).json();
   assert.deepEqual(info.formats.sort(), ["dfpwm", "pcm_s8", "pcm_u8"]);
   assert.ok(info.voices.some((voice) => voice.id === "en_US-amy-low"));
+  assert.equal(info.cache.enabled, true);
+  assert.equal(info.inflight, 0);
 
   const notFound = await fetch(`${server.baseUrl}/nope`);
   assert.equal(notFound.status, 404);
+});
+
+test("GET /voices lists installed voices", async (t) => {
+  const server = await startTestServer();
+  t.after(() => server.close());
+
+  const response = await fetch(`${server.baseUrl}/voices`);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.ok(body.voices.some((voice) => voice.id === "en_US-amy-low"));
+  assert.ok(body.voices.some((voice) => voice.id === "en_US-ryan-high"));
+});
+
+test("POST /say accepts JSON and plain text bodies", async (t) => {
+  const server = await startTestServer({ env: { MAX_TEXT: "50" } });
+  t.after(() => server.close());
+
+  const json = await fetch(`${server.baseUrl}/say`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text: "A", format: "pcm_u8" }),
+  });
+  assert.equal(json.status, 200);
+  assert.equal((await readBody(json)).readInt16LE(0), amplitudeFor("A"));
+
+  const plain = await fetch(`${server.baseUrl}/say`, {
+    method: "POST",
+    headers: { "content-type": "text/plain" },
+    body: "B",
+  });
+  assert.equal(plain.status, 200);
+  assert.equal((await readBody(plain)).readInt16LE(0), amplitudeFor("B"));
+});
+
+test("POST body overrides query and reports malformed or oversized bodies", async (t) => {
+  const server = await startTestServer({ env: { MAX_TEXT: "10" } });
+  t.after(() => server.close());
+
+  const override = await fetch(`${server.baseUrl}/say?text=A`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text: "B" }),
+  });
+  assert.equal(override.status, 200);
+  assert.equal((await readBody(override)).readInt16LE(0), amplitudeFor("B"));
+
+  const badJson = await fetch(`${server.baseUrl}/say`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{not json",
+  });
+  assert.equal(badJson.status, 400);
+  assert.match(await badJson.text(), /invalid JSON/);
+
+  const arrayBody = await fetch(`${server.baseUrl}/say`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(["A"]),
+  });
+  assert.equal(arrayBody.status, 400);
+  assert.match(await arrayBody.text(), /JSON object or plain text/);
+
+  const tooLarge = await fetch(`${server.baseUrl}/say`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text: "x".repeat(20 * 1024) }),
+  });
+  assert.equal(tooLarge.status, 413);
+  assert.match(await tooLarge.text(), /body too large/);
+});
+
+test("serves repeated identical requests from cache", async (t) => {
+  let taken = 0;
+  const server = await startTestServer({
+    env: { PREWARM: "1", MAX_CONCURRENCY: "1" },
+    fakeEnv: { FAKE_PIPER_DURATION_MS: "5" },
+    onWorkerTaken: () => {
+      taken += 1;
+    },
+  });
+  t.after(() => server.close());
+
+  const first = await fetch(sayUrl(server, { text: "A" }));
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get("x-cache"), "MISS");
+  const firstBody = await readBody(first);
+
+  const second = await fetch(sayUrl(server, { text: "A" }));
+  assert.equal(second.status, 200);
+  assert.equal(second.headers.get("x-cache"), "HIT");
+  assert.equal(second.headers.get("content-length"), String(firstBody.length));
+  const secondBody = await readBody(second);
+
+  assert.deepEqual(secondBody, firstBody);
+  assert.equal(taken, 1);
+
+  // The format is part of the cache key.
+  const otherFormat = await fetch(sayUrl(server, { text: "A", format: "pcm_u8" }));
+  assert.equal(otherFormat.status, 200);
+  assert.equal(otherFormat.headers.get("x-cache"), "MISS");
+  await readBody(otherFormat);
+  assert.equal(taken, 2);
+});
+
+test("coalesces identical concurrent requests with single-flight", async (t) => {
+  let taken = 0;
+  const server = await startTestServer({
+    env: { PREWARM: "1", MAX_CONCURRENCY: "1" },
+    fakeEnv: { FAKE_PIPER_SYNTH_MS: "150", FAKE_PIPER_DURATION_MS: "5" },
+    onWorkerTaken: () => {
+      taken += 1;
+    },
+  });
+  t.after(() => server.close());
+
+  const [first, second] = await Promise.all([
+    fetch(sayUrl(server, { text: "A" })),
+    fetch(sayUrl(server, { text: "A" })),
+  ]);
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  const [firstBody, secondBody] = await Promise.all([readBody(first), readBody(second)]);
+  assert.deepEqual(secondBody, firstBody);
+
+  const cacheHeaders = [first.headers.get("x-cache"), second.headers.get("x-cache")];
+  assert.ok(cacheHeaders.includes("MISS"));
+  assert.ok(cacheHeaders.includes("SHARED") || cacheHeaders.includes("HIT"));
+  assert.equal(taken, 1);
+});
+
+test("cache can be disabled", async (t) => {
+  let taken = 0;
+  const server = await startTestServer({
+    env: { CACHE: "0", PREWARM: "1" },
+    fakeEnv: { FAKE_PIPER_DURATION_MS: "5" },
+    onWorkerTaken: () => {
+      taken += 1;
+    },
+  });
+  t.after(() => server.close());
+
+  for (let index = 0; index < 2; index += 1) {
+    const response = await fetch(sayUrl(server, { text: "A" }));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("x-cache"), "BYPASS");
+    await readBody(response);
+  }
+  assert.equal(taken, 2);
+});
+
+test("does not cache responses above the entry cap", async (t) => {
+  let taken = 0;
+  const server = await startTestServer({
+    env: { CACHE_MAX_ENTRY_BYTES: "100", PREWARM: "1" },
+    fakeEnv: { FAKE_PIPER_DURATION_MS: "50" },
+    onWorkerTaken: () => {
+      taken += 1;
+    },
+  });
+  t.after(() => server.close());
+
+  for (let index = 0; index < 2; index += 1) {
+    const response = await fetch(sayUrl(server, { text: "A" }));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("x-cache"), "MISS");
+    await readBody(response);
+  }
+  assert.equal(taken, 2);
 });

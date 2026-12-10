@@ -412,8 +412,11 @@ both transparently.
 
 ### Adding voices
 
-Drop the `.onnx` + `.onnx.json` pair into `models/`, then add a line to
-`VOICES` (renamed `DEFAULT_VOICE_FILES` in the current `src/voices.js`):
+Drop the `.onnx` + `.onnx.json` pair into `models/`. The current service
+discovers installed voices at startup and derives aliases from the filename;
+no map edit is needed. The default `en` alias is pinned in
+`DEFAULT_VOICE_FILES` (`src/voices.js`). The historical reference
+implementation used a `VOICES` map:
 
 ```js
 "en/ryan": "en_US-ryan-high.onnx",   // → ?lang=en&voice=ryan

@@ -30,6 +30,18 @@ test("rejects invalid integers instead of producing NaN", () => {
   assert.throws(() => loadConfig({ MAX_TEXT: "1.5" }), ConfigError);
 });
 
+test("loads cache defaults and validates cache settings", () => {
+  const config = loadConfig({});
+  assert.equal(config.cache, true);
+  assert.equal(config.cacheMaxBytes, 32 * 1024 * 1024);
+  assert.equal(config.cacheMaxEntryBytes, 8 * 1024 * 1024);
+  assert.equal(config.cacheTtlMs, 3_600_000);
+  assert.equal(loadConfig({ CACHE: "0" }).cache, false);
+  assert.throws(() => loadConfig({ CACHE_MAX_BYTES: "abc" }), ConfigError);
+  assert.throws(() => loadConfig({ CACHE_MAX_ENTRY_BYTES: "-1" }), ConfigError);
+  assert.throws(() => loadConfig({ CACHE_TTL_MS: "1.5" }), ConfigError);
+});
+
 test("parses booleans", () => {
   assert.throws(() => loadConfig({ PREWARM: "maybe" }), ConfigError);
   for (const value of ["0", "false", "off", "no"]) {

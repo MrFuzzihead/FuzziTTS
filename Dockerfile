@@ -11,8 +11,8 @@ WORKDIR /app
 # with the exact names/format piper expects (a raw curl from HF returns an LFS
 # pointer, not the real model, which makes piper fail with "Unable to find voice").
 # Add more voices by appending their names here, e.g.
-# `... en_US-amy-low en_US-ryan-high`, and add the filename to
-# DEFAULT_VOICE_FILES in src/voices.js.
+# `... en_US-amy-low en_US-ryan-high`; the service discovers installed voices
+# at startup. The default `en` alias is pinned in src/voices.js.
 RUN mkdir -p models \
  && python3 -m piper.download_voices en_US-amy-low --download-dir /app/models
 

@@ -1,22 +1,17 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 
 /**
- * Explicit aliases for the bundled/known voices. The filename is relative to
- * `PIPER_MODEL_DIR`. Derived aliases (language, region, bare name, full id)
- * are added automatically, but these keys define the defaults (for example,
- * `en` -> amy) and preserve the historical API.
+ * Explicit default aliases. Only the language default (`en`) and its voice
+ * alias are pinned here; every other installed voice is discovered from
+ * `PIPER_MODEL_DIR` and gets `lang/name`, region, full-id, and unique bare-name
+ * aliases automatically.
  *
  * Download voices from https://huggingface.co/rhasspy/piper-voices
  */
 export const DEFAULT_VOICE_FILES = Object.freeze({
   en: "en_US-amy-low.onnx",
   "en/amy": "en_US-amy-low.onnx",
-  "en/lessac": "en_US-lessac-medium.onnx",
-  "en/ryan": "en_US-ryan-high.onnx",
-  de: "de_DE-thorsten-medium.onnx",
-  fr: "fr_FR-siwis-medium.onnx",
-  es: "es_ES-davefx-medium.onnx",
 });
 
 /** @param {unknown} lang */
@@ -116,6 +111,8 @@ export function readVoiceConfig(modelPath, { readFile = readFileSync } = {}) {
  *   voiceFiles?: Record<string, string>,
  *   exists?: (path: string) => boolean,
  *   readFile?: typeof readFileSync,
+ *   readdir?: typeof readdirSync,
+ *   discover?: boolean,
  *   logger?: Console,
  * }} options
  */
@@ -124,6 +121,8 @@ export function loadVoices({
   voiceFiles = DEFAULT_VOICE_FILES,
   exists = existsSync,
   readFile = readFileSync,
+  readdir = readdirSync,
+  discover = true,
   logger = console,
 } = {}) {
   if (!modelDir) throw new Error("modelDir is required");
@@ -200,7 +199,40 @@ export function loadVoices({
     return voice;
   };
 
-  for (const file of Object.values(voiceFiles)) getVoice(file);
+  // Load explicit files first (they define defaults), then any additional
+  // `.onnx` models found in the model directory. Scanning is startup-only.
+  const fileOrder = [];
+  const seenFiles = new Set();
+  const addFile = (file) => {
+    if (!file || seenFiles.has(file)) return;
+    seenFiles.add(file);
+    fileOrder.push(file);
+  };
+  for (const file of Object.values(voiceFiles)) addFile(file);
+
+  if (discover) {
+    try {
+      const entries = readdir(modelDir, { withFileTypes: true });
+      const discovered = [];
+      for (const entry of entries) {
+        const name = typeof entry === "string" ? entry : entry.name;
+        const isFile =
+          typeof entry === "string" || entry.isFile?.() || entry.isSymbolicLink?.() === true;
+        if (!isFile || name.startsWith(".") || !name.toLowerCase().endsWith(".onnx")) continue;
+        discovered.push(name);
+      }
+      discovered.sort();
+      for (const name of discovered) addFile(name);
+    } catch (error) {
+      if (error?.code === "ENOENT") {
+        logger.warn?.(`voice directory not found: ${modelDir}`);
+      } else {
+        logger.warn?.(`could not scan voice directory ${modelDir}: ${error.message}`);
+      }
+    }
+  }
+
+  for (const file of fileOrder) getVoice(file);
 
   // Explicit aliases are authoritative.
   for (const [key, file] of Object.entries(voiceFiles)) {
@@ -220,6 +252,44 @@ export function loadVoices({
     }
   }
 
+  const availableVoices = voices.filter((voice) => voice.available);
+  const availableByLang = new Map();
+  const availableByRegion = new Map();
+  for (const voice of availableVoices) {
+    if (!voice.lang) continue;
+    if (!availableByLang.has(voice.lang)) availableByLang.set(voice.lang, voice);
+    if (voice.region) {
+      const regionKey = normalizeKey(`${voice.lang}_${voice.region}`);
+      if (!availableByRegion.has(regionKey)) availableByRegion.set(regionKey, voice);
+    }
+  }
+
+  // If an explicitly configured language default is not installed but another
+  // voice for that language is, use the available one instead of leaving the
+  // service unusable. Explicit `lang/voice` aliases still point at their own
+  // file, so `?voice=amy` does not silently become a different voice.
+  for (const [key, file] of Object.entries(voiceFiles)) {
+    if (key.includes("/")) continue;
+    const target = byFile.get(file);
+    if (!target || target.available) continue;
+    const lang = normalizeLang(key);
+    const fallback = availableByLang.get(lang) ?? availableByLang.get(lang.split("_")[0]);
+    if (fallback) {
+      addAlias(key, fallback, { override: true });
+      logger.warn?.(`default voice ${key} is unavailable; using ${fallback.id}`);
+    }
+  }
+  // Ensure every available language and region has a default alias, including
+  // languages/regions that were only discovered from the model directory.
+  for (const [lang, voice] of availableByLang) {
+    const current = byKey.get(lang);
+    if (!current || !current.available) addAlias(lang, voice, { override: true });
+  }
+  for (const [regionKey, voice] of availableByRegion) {
+    const current = byKey.get(regionKey);
+    if (!current || !current.available) addAlias(regionKey, voice, { override: true });
+  }
+
   for (const voice of voices) {
     if (!voice.available) {
       logger.warn?.(`voice unavailable: ${voice.id} (${voice.unavailableReason})`);
@@ -230,7 +300,6 @@ export function loadVoices({
     }
   }
 
-  const availableVoices = voices.filter((voice) => voice.available);
   const availableSummary = () => availableVoices.map((voice) => voice.id).join(", ");
 
   /**

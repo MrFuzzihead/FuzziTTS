@@ -24,6 +24,10 @@ services:
       SYNTH_TIMEOUT_MS: "${SYNTH_TIMEOUT_MS:-120000}"
       PREWARM: "${PREWARM:-1}"
       DEFAULT_VOICE: "${DEFAULT_VOICE:-en}"
+      CACHE: "${CACHE:-1}"
+      CACHE_MAX_BYTES: "${CACHE_MAX_BYTES:-33554432}"
+      CACHE_MAX_ENTRY_BYTES: "${CACHE_MAX_ENTRY_BYTES:-8388608}"
+      CACHE_TTL_MS: "${CACHE_TTL_MS:-3600000}"
       # PIPER_BIN: "piper"
       # FFMPEG_BIN: "ffmpeg"
     # By default, the bundled en_US-amy voice baked into the image is used,
@@ -35,10 +39,10 @@ services:
     # returns an LFS pointer, not the real model):
     #   pip install piper-tts
     #   python -m piper.download_voices en_US-amy-low --download-dir ./models
-    # Add extra voices by adding the filename to DEFAULT_VOICE_FILES in
-    # src/voices.js and dropping `<voice>.onnx` + `<voice>.onnx.json` into
-    # ./models. Address them as `lang/name`, `lang_REGION/name`, the full id,
-    # or a unique bare name.
+    # Add extra voices by dropping `<voice>.onnx` + `<voice>.onnx.json` into
+    # ./models; the service discovers them at startup. Address them as
+    # `lang/name`, `lang_REGION/name`, the full id, or a unique bare name.
+    # The default `en` alias is pinned in src/voices.js.
     # volumes:
     #   - ./models:/app/models
     healthcheck:
