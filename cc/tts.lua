@@ -248,6 +248,43 @@ function tts.speak(speaker, text, opts)
   return true
 end
 
+-- Split text into sentence-sized requests. This is deliberately simple:
+-- punctuation followed by whitespace ends a sentence, so abbreviations may
+-- split. Good enough for announcements and status messages.
+local function split_sentences(text)
+  text = tostring(text)
+  local sentences = {}
+  local start = 1
+  while start <= #text do
+    local s, e = text:find("[%.!?]+%s+", start)
+    if not s then
+      local tail = text:sub(start):match("^%s*(.-)%s*$")
+      if tail ~= "" then sentences[#sentences + 1] = tail end
+      break
+    end
+    local piece = text:sub(start, e):match("^%s*(.-)%s*$")
+    if piece ~= "" then sentences[#sentences + 1] = piece end
+    start = e + 1
+  end
+  return sentences
+end
+
+-- Speak sentence by sentence. Each tts.speak queues its clip and returns, so
+-- the next HTTP request overlaps the speaker draining the previous sentence.
+function tts.speak_sentences(speaker, text, opts)
+  local sentences = split_sentences(text)
+  if #sentences == 0 then return nil, "missing text" end
+  if #sentences == 1 then return tts.speak(speaker, sentences[1], opts) end
+  for index = 1, #sentences do
+    local ok, err = tts.speak(speaker, sentences[index], opts)
+    if not ok then
+      return nil, ("sentence %d/%d: %s"):format(index, #sentences, tostring(err))
+    end
+  end
+  return true
+end
+
 tts.pcm_samples = pcm_samples
+tts.split_sentences = split_sentences
 
 return tts

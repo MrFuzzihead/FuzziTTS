@@ -1,6 +1,9 @@
 {
+  "private": true,
   "name": "piper-tts-cc",
   "version": "1.0.0",
+  "description": "Self-hosted Piper TTS bridge for ComputerCraft speakers",
+  "license": "MIT",
   "type": "module",
   "main": "server.js",
   "scripts": {

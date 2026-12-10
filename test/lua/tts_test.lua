@@ -362,6 +362,53 @@ test("rejects when HTTP is disabled", function()
   contains(err, "HTTP API is disabled")
 end)
 
+test("splits text into sentences", function()
+  local sentences = tts.split_sentences("Hello world. How are you? Fine!")
+  eq(#sentences, 3)
+  eq(sentences[1], "Hello world.")
+  eq(sentences[2], "How are you?")
+  eq(sentences[3], "Fine!")
+
+  eq(#tts.split_sentences("   "), 0)
+  eq(#tts.split_sentences("Hello"), 1)
+
+  local two = tts.split_sentences("Hi!  Bye?")
+  eq(#two, 2)
+  eq(two[1], "Hi!")
+  eq(two[2], "Bye?")
+end)
+
+test("speaks sentences as separate requests", function()
+  local ok = tts.speak_sentences(make_speaker(), "Hi. Bye.")
+  eq(ok, true)
+  eq(#state.calls, 2)
+  contains(state.calls[1].url, "text=Hi.")
+  contains(state.calls[2].url, "text=Bye.")
+  eq(#state.samples, 6)
+end)
+
+test("a single sentence uses one request", function()
+  local ok = tts.speak_sentences(make_speaker(), "Hello")
+  eq(ok, true)
+  eq(#state.calls, 1)
+  eq(#state.samples, 3)
+end)
+
+test("returns a sentence-indexed playback error", function()
+  local calls = 0
+  local speaker = {
+    playAudio = function()
+      calls = calls + 1
+      if calls == 2 then error("second boom") end
+      return true
+    end,
+  }
+  local ok, err = tts.speak_sentences(speaker, "Hi. Bye.")
+  eq(ok, nil)
+  contains(err, "sentence 2/2")
+  contains(err, "second boom")
+end)
+
 local failed = 0
 for _, item in ipairs(tests) do
   reset()

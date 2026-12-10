@@ -39,6 +39,7 @@ speaker-ready stream.
 | `src/`               | Voice registry, Piper worker/queue, ffmpeg transcoder, routes.     |
 | `test/`              | Node server tests and Lua client tests (Fengari).                   |
 | `test-support/`      | Fake Piper/ffmpeg child processes and shared test helpers.         |
+| `.github/workflows/` | CI: `npm test` (Node + Lua) on Node 22.                             |
 | `package.json`       | Node project manifest / dependencies.                              |
 | `Dockerfile`         | Container image bundling Node, ffmpeg, Piper, and a default voice. |
 | `docker-compose.yml` | One-command build/run with healthcheck and optional model volume.  |
@@ -161,6 +162,8 @@ are discovered from the model directory at startup; `GET /voices` lists them.
   `/healthz`. `GET /healthz` stays open so Docker healthchecks work.
 - `RATE_LIMIT_RPM` and `RATE_LIMIT_BURST` enable a per-IP token bucket for
   `/say`; rejected requests get `429` with `Retry-After`. `0` disables it.
+  Sentence pipelining sends one `/say` request per sentence, so size the limit
+  accordingly.
 - `TRUST_PROXY=1` uses `X-Forwarded-For` for `req.ip`; only enable it behind a
   trusted reverse proxy.
 - `GET /metrics` returns Prometheus text: request/status/cache counters,
@@ -210,6 +213,7 @@ settings.set("tts.voice", "ryan")
 settings.set("tts.speed", 1.0)              -- 0.5..2; >1 faster
 settings.set("tts.sentenceSilence", 0.15)   -- 0..2 seconds
 settings.set("tts.speaker", "bob")          -- id or name
+settings.set("tts.pipeline", true)          -- one request per sentence
 settings.set("tts.volume", 2)
 -- Computercraft-Legacy fork only: opt into the options-table timeout.
 -- settings.set("tts.httpOptions", true)
@@ -278,6 +282,8 @@ npm run test:node
 npm run test:lua  # uses Fengari; no system Lua needed
 ```
 
+CI runs `npm test` on Node 22 (see `.github/workflows/test.yml`).
+
 The Node suite uses fake `piper`/`ffmpeg` child processes, so it does not need
 voice models or ffmpeg installed. It covers sequential and concurrent requests,
 voice resolution and discovery, `GET`/`POST` input handling, cache hits and
@@ -289,7 +295,7 @@ The Lua suite runs `cc/tts.lua` under Fengari (a Lua VM in JavaScript, installed
 as a dev dependency) with stubs for `http`, `speaker`, and `cc.audio.dfpwm`.
 It covers URL encoding, PCM conversion, fork/stock DFPWM decoders, headers and
 timeouts, HTTP error bodies, zero-byte responses, volume validation, chunked
-playback, backpressure, and HTTP being disabled.
+playback, sentence splitting/playback, backpressure, and HTTP being disabled.
 
 ## License
 

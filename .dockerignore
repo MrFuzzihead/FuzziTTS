@@ -12,6 +12,8 @@ npm-debug.log*
 models
 test
 test-support
+.github
+.nvmrc
 AUDIT_FINDINGS.md
 *.log
 *.tmp

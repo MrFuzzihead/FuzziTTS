@@ -8,6 +8,7 @@
 --   tts.speed      speech speed, 0.5..2 (>1 faster)
 --   tts.sentenceSilence  seconds of silence between sentences, 0..2
 --   tts.speaker    speaker id or name for multi-speaker voices
+--   tts.pipeline   split into sentence-sized requests (default true)
 --   tts.volume     speaker volume, 0..3
 --   tts.timeout    request timeout in seconds (with tts.httpOptions)
 --   tts.httpOptions  true on the Computercraft-Legacy fork to use its
@@ -43,5 +44,13 @@ if apiKey and apiKey ~= "" then
   opts.headers = { ["X-Api-Key"] = apiKey }
 end
 
-local ok, err = tts.speak(speaker, text, opts)
+local pipeline = settings.get("tts.pipeline")
+if pipeline == nil then pipeline = true end
+
+local ok, err
+if pipeline then
+  ok, err = tts.speak_sentences(speaker, text, opts)
+else
+  ok, err = tts.speak(speaker, text, opts)
+end
 if not ok then printError("TTS failed: " .. tostring(err)) end

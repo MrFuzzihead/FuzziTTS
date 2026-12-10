@@ -42,6 +42,10 @@ Piper is recommended because it is **free, runs fully offline, needs no API key
 or billing, and has no rate limits or Terms-of-Service restrictions** — unlike
 cloud TTS or the unofficial Google Translate endpoint.
 
+> This is the original design spec. The maintained implementation is in
+> [`server.js`](./server.js)/[`src/`](./src); the current contract and
+> configuration are in [`README.md`](./README.md).
+
 ---
 
 ## 2. HTTP contract
