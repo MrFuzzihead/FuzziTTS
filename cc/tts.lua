@@ -1,7 +1,7 @@
 -- tts.lua — speak text through a ComputerCraft speaker via a piper-tts-cc server.
 --
 -- Options for tts.speak(speaker, text, opts):
---   endpoint, lang, voice, format,
+--   endpoint, lang, voice, format, speed, sentence_silence, speaker,
 --   headers (table), timeout (seconds, fork http.get only),
 --   volume (0..3), chunk_size (bytes per HTTP read),
 --   play_chunk_samples (samples per playAudio call),
@@ -46,6 +46,11 @@ function tts.url(text, opts)
   url = append(url, "lang", opts.lang or "en")
   url = append(url, "format", format)
   if opts.voice then url = append(url, "voice", opts.voice) end
+  if opts.speed then url = append(url, "speed", tostring(opts.speed)) end
+  if opts.sentence_silence then
+    url = append(url, "sentence_silence", tostring(opts.sentence_silence))
+  end
+  if opts.speaker then url = append(url, "speaker", tostring(opts.speaker)) end
   return url
 end
 

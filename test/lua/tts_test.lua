@@ -157,11 +157,17 @@ test("builds and encodes a request URL", function()
     lang = "en",
     voice = "a b",
     format = "dfpwm",
+    speed = 0.5,
+    sentence_silence = 0.2,
+    speaker = "bob",
   })
   contains(url, "text=hello%20world")
   contains(url, "lang=en")
   contains(url, "format=dfpwm")
   contains(url, "voice=a%20b")
+  contains(url, "speed=0.5")
+  contains(url, "sentence_silence=0.2")
+  contains(url, "speaker=bob")
 end)
 
 test("converts pcm_u8 and pcm_s8 samples", function()

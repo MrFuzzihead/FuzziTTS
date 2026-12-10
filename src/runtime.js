@@ -27,11 +27,11 @@ export function createRuntime({ config, registry, logger = console, spawnPiper =
   const defaultResult = registry.resolve({ lang: config.defaultVoice, langExplicit: true });
   const defaultVoice = defaultResult.voice ?? null;
 
-  const makeWorker = (voice) => {
+  const makeWorker = (voice, params = {}) => {
     const worker = spawnPiper({
       bin: config.piperBin,
       modelPath: voice.modelPath,
-      params: {},
+      params,
       logger,
     });
     active.add(worker);
@@ -49,15 +49,22 @@ export function createRuntime({ config, registry, logger = console, spawnPiper =
         })
       : null;
 
+  const isDefaultParams = (params) =>
+    !params ||
+    (params.lengthScale === undefined &&
+      params.speaker === undefined &&
+      params.sentenceSilence === undefined);
+
   /**
    * @param {any} voice
+   * @param {{ lengthScale?: number, speaker?: number, sentenceSilence?: number }} [params]
    * @returns {import("./process.js").ProcessHandle}
    */
-  const takePiper = (voice) => {
-    if (spare && defaultVoice && voice.id === defaultVoice.id) {
+  const takePiper = (voice, params) => {
+    if (spare && defaultVoice && voice.id === defaultVoice.id && isDefaultParams(params)) {
       return spare.take();
     }
-    return makeWorker(voice);
+    return makeWorker(voice, params);
   };
 
   const shutdown = () => {

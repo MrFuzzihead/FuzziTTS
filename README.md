@@ -99,7 +99,7 @@ npm start
 |---------------------|-----------------------------------------------------------------|
 | `GET /say?text=...` | Synthesize text. Optional `lang`, `voice`, `format`.            |
 | `POST /say`         | Synthesize from a JSON object (`{ "text": ... }`) or a `text/plain` body. Query parameters also work; body fields win. |
-| `GET /voices`       | JSON list of installed voices.                                  |
+| `GET /voices`       | JSON list of installed voices, sample rates, and speakers.       |
 | `GET /healthz`      | Readiness probe. `200` when the default voice is usable; `503` when it is missing or the prewarmed worker could not start. Never requires auth. |
 | `GET /info`         | JSON: supported formats, limits, cache stats, and installed voices. |
 | `GET /metrics`      | Prometheus text metrics. Requires auth when `AUTH_TOKEN` is set. |
@@ -107,6 +107,12 @@ npm start
 `format` is one of `dfpwm` (default), `pcm_u8`, or `pcm_s8`. All output is
 48 kHz mono. Responses include `X-Voice`, `X-Format`, `X-Sample-Rate`,
 `X-Text-Length`, and `X-Cache` (`MISS`, `HIT`, `SHARED`, or `BYPASS`).
+
+Optional synthesis parameters work in the query string or the JSON body:
+`speed` (`0.5`–`2.0`; values above `1` are faster and are passed to Piper as
+`length_scale = 1/speed`), `sentence_silence` (`0`–`2` seconds), and `speaker`
+(an id or a name listed by `GET /voices`). JSON accepts `sentenceSilence` as
+well. The resolved parameters are part of the cache key.
 
 ```bash
 # POST accepts JSON with the same parameters as the query string.
@@ -118,6 +124,10 @@ curl -X POST http://localhost:8080/say \
 curl -X POST http://localhost:8080/say \
   -H 'content-type: text/plain' \
   --data 'hello' --output hello.dfpwm
+
+# Slow it down slightly and use a named speaker on a multi-speaker voice.
+curl "http://localhost:8080/say?text=hello&speed=0.9&sentence_silence=0.15&speaker=bob" \
+  --output hello.dfpwm
 ```
 
 Completed responses are cached by `(voice, format, text)`. Identical requests
@@ -197,6 +207,9 @@ settings.set("tts.apiKey", "optional-token")   -- sent as X-Api-Key
 settings.set("tts.format", "dfpwm")            -- dfpwm, pcm_u8, pcm_s8
 settings.set("tts.lang", "en")
 settings.set("tts.voice", "ryan")
+settings.set("tts.speed", 1.0)              -- 0.5..2; >1 faster
+settings.set("tts.sentenceSilence", 0.15)   -- 0..2 seconds
+settings.set("tts.speaker", "bob")          -- id or name
 settings.set("tts.volume", 2)
 -- Computercraft-Legacy fork only: opt into the options-table timeout.
 -- settings.set("tts.httpOptions", true)
@@ -205,8 +218,9 @@ settings.save()
 ```
 
 The client library also supports `opts.headers`, `opts.timeout`,
-`opts.http_options`, `opts.volume`, `opts.chunk_size`,
-`opts.play_chunk_samples`, and `opts.play_inter_chunk_sleep`. It splits
+`opts.http_options`, `opts.speed`, `opts.sentence_silence`, `opts.speaker`,
+`opts.volume`, `opts.chunk_size`, `opts.play_chunk_samples`, and
+`opts.play_inter_chunk_sleep`. It splits
 decoded audio into `play_chunk_samples` (default 4096) slices to smooth
 playback, handles both the fork's table-based and stock CC:Tweaked's
 string-based DFPWM decoders, and surfaces HTTP error bodies instead of playing

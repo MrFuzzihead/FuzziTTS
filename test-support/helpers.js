@@ -8,7 +8,7 @@ import { loadConfig } from "../src/config.js";
 import { DEFAULT_VOICE_FILES, loadVoices } from "../src/voices.js";
 import { createRuntime } from "../src/runtime.js";
 import { createApp } from "../src/app.js";
-import { PiperWorker } from "../src/piper.js";
+import { PiperWorker, buildPiperArgs } from "../src/piper.js";
 import { ProcessHandle } from "../src/process.js";
 import { amplitudeFor } from "./fakes/amplitude.js";
 
@@ -24,6 +24,11 @@ export const DEFAULT_TEST_MODELS = Object.freeze({
   "de_DE-thorsten-medium.onnx": { audio: { sample_rate: 22050 } },
   "fr_FR-siwis-medium.onnx": { audio: { sample_rate: 22050 } },
   "es_ES-davefx-medium.onnx": { audio: { sample_rate: 22050 } },
+  "en_US-multi-medium.onnx": {
+    audio: { sample_rate: 22050 },
+    num_speakers: 2,
+    speaker_id_map: { alice: 0, bob: 1 },
+  },
 });
 
 /**
@@ -94,12 +99,13 @@ export async function startTestServer({
   const registry = loadVoices({ modelDir: dir, voiceFiles, logger });
   const childEnv = { ...process.env, ...fakeEnv };
 
-  const spawnPiper = ({ modelPath }) => {
-    const child = nodeSpawn(
-      process.execPath,
-      [piperScript, "--model", modelPath, "--output-raw"],
-      { stdio: ["pipe", "pipe", "pipe"], env: childEnv, windowsHide: true },
-    );
+  const spawnPiper = ({ modelPath, params = {} }) => {
+    const args = buildPiperArgs({ modelPath, ...params });
+    const child = nodeSpawn(process.execPath, [piperScript, ...args], {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: childEnv,
+      windowsHide: true,
+    });
     return new PiperWorker(child, { name: "fake-piper" });
   };
 
@@ -113,9 +119,9 @@ export async function startTestServer({
   };
 
   const runtime = createRuntime({ config, registry, logger, spawnPiper });
-  const takePiper = (voice) => {
-    const worker = runtime.takePiper(voice);
-    onWorkerTaken?.(worker, voice);
+  const takePiper = (voice, params) => {
+    const worker = runtime.takePiper(voice, params);
+    onWorkerTaken?.(worker, voice, params);
     return worker;
   };
 

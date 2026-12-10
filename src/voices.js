@@ -373,6 +373,10 @@ export function loadVoices({
         quality: voice.quality,
         sampleRate: voice.sampleRate,
         numSpeakers: voice.numSpeakers,
+        speakers: Object.entries(voice.speakerIdMap || {}).map(([name, id]) => ({
+          name,
+          id: Number(id),
+        })),
       })),
     get: (id) => byModel.get(normalizeKey(id).replace(/\.onnx$/, "")) ?? null,
     byKey,

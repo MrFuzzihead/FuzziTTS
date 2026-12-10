@@ -9,11 +9,13 @@ import { ProcessHandle } from "./process.js";
  * per-utterance boundary the CLI exposes, which is why each worker handles
  * exactly one request.
  *
- * @param {{ modelPath: string, speed?: number, speaker?: number, sentenceSilence?: number }} options
+ * @param {{ modelPath: string, lengthScale?: number, speaker?: number, sentenceSilence?: number }} options
  */
-export function buildPiperArgs({ modelPath, speed, speaker, sentenceSilence }) {
+export function buildPiperArgs({ modelPath, lengthScale, speaker, sentenceSilence }) {
   const args = ["--model", modelPath, "--output-raw"];
-  if (speed !== undefined && speed !== null) args.push("--length-scale", String(speed));
+  if (lengthScale !== undefined && lengthScale !== null) {
+    args.push("--length-scale", String(lengthScale));
+  }
   if (speaker !== undefined && speaker !== null) args.push("--speaker", String(speaker));
   if (sentenceSilence !== undefined && sentenceSilence !== null) {
     args.push("--sentence-silence", String(sentenceSilence));

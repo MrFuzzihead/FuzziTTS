@@ -272,6 +272,14 @@ test("GET /voices lists installed voices", async (t) => {
   const body = await response.json();
   assert.ok(body.voices.some((voice) => voice.id === "en_US-amy-low"));
   assert.ok(body.voices.some((voice) => voice.id === "en_US-ryan-high"));
+
+  const multi = body.voices.find((voice) => voice.id === "en_US-multi-medium");
+  assert.ok(multi);
+  assert.equal(multi.numSpeakers, 2);
+  assert.deepEqual(multi.speakers, [
+    { name: "alice", id: 0 },
+    { name: "bob", id: 1 },
+  ]);
 });
 
 test("POST /say accepts JSON and plain text bodies", async (t) => {
@@ -537,4 +545,94 @@ test("GET /metrics reports counters and gauges", async (t) => {
   assert.match(after, /fuzzitts_say_requests_total 1/);
   assert.match(after, /fuzzitts_say_responses_total\{status="200"\} 1/);
   assert.match(after, /fuzzitts_say_cache_total\{result="miss"\} 1/);
+});
+
+test("applies synthesis parameters to the piper worker", async (t) => {
+  const taken = [];
+  const server = await startTestServer({
+    env: { CACHE: "0", PREWARM: "1", LOG_REQUESTS: "0" },
+    onWorkerTaken: (worker) => taken.push(worker),
+  });
+  t.after(() => server.close());
+
+  async function synth(params) {
+    const response = await fetch(sayUrl(server, { text: "A", ...params }));
+    const body = await readBody(response);
+    return { status: response.status, body, worker: taken[taken.length - 1] };
+  }
+
+  const slow = await synth({ speed: "0.5" });
+  assert.equal(slow.status, 200);
+  assert.match(slow.worker.child.spawnargs.join(" "), /--length-scale 2/);
+
+  const fast = await synth({ speed: "2" });
+  assert.equal(fast.status, 200);
+  assert.match(fast.worker.child.spawnargs.join(" "), /--length-scale 0\.5/);
+
+  const silence = await synth({ sentence_silence: "0.2" });
+  assert.equal(silence.status, 200);
+  assert.match(silence.worker.child.spawnargs.join(" "), /--sentence-silence 0\.2/);
+
+  const bob = await synth({ voice: "multi", speaker: "bob" });
+  assert.equal(bob.status, 200);
+  assert.match(bob.worker.child.spawnargs.join(" "), /--speaker 1/);
+
+  const alice = await synth({ voice: "multi", speaker: "alice" });
+  assert.equal(alice.status, 200);
+  assert.match(alice.worker.child.spawnargs.join(" "), /--speaker 0/);
+
+  const numeric = await synth({ voice: "multi", speaker: "1" });
+  assert.equal(numeric.status, 200);
+  assert.match(numeric.worker.child.spawnargs.join(" "), /--speaker 1/);
+});
+
+test("rejects invalid synthesis parameters", async (t) => {
+  const server = await startTestServer({ env: { CACHE: "0", LOG_REQUESTS: "0" } });
+  t.after(() => server.close());
+
+  const cases = [
+    { speed: "0.1" },
+    { speed: "3" },
+    { speed: "abc" },
+    { sentence_silence: "-0.1" },
+    { sentence_silence: "2.5" },
+    { sentence_silence: "abc" },
+    { speaker: "1" }, // the default amy voice has one speaker
+    { voice: "multi", speaker: "2" },
+    { voice: "multi", speaker: "nobody" },
+  ];
+  for (const params of cases) {
+    const response = await fetch(sayUrl(server, { text: "A", ...params }));
+    assert.equal(response.status, 400, JSON.stringify(params));
+    await response.text();
+  }
+});
+
+test("synthesis parameters are part of the cache key", async (t) => {
+  let taken = 0;
+  const server = await startTestServer({
+    env: { PREWARM: "1", LOG_REQUESTS: "0" },
+    fakeEnv: { FAKE_PIPER_DURATION_MS: "5" },
+    onWorkerTaken: () => {
+      taken += 1;
+    },
+  });
+  t.after(() => server.close());
+
+  const plain = await fetch(sayUrl(server, { text: "A" }));
+  assert.equal(plain.status, 200);
+  assert.equal(plain.headers.get("x-cache"), "MISS");
+  await readBody(plain);
+
+  const slow = await fetch(sayUrl(server, { text: "A", speed: "0.5" }));
+  assert.equal(slow.status, 200);
+  assert.equal(slow.headers.get("x-cache"), "MISS");
+  await readBody(slow);
+
+  const hit = await fetch(sayUrl(server, { text: "A" }));
+  assert.equal(hit.status, 200);
+  assert.equal(hit.headers.get("x-cache"), "HIT");
+  await readBody(hit);
+
+  assert.equal(taken, 2);
 });

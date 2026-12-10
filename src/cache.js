@@ -159,7 +159,7 @@ export class SingleFlight {
   }
 }
 
-/** @param {{ voiceId: string, format: string, text: string }} parts */
-export function cacheKey({ voiceId, format, text }) {
-  return JSON.stringify([voiceId, format, text]);
+/** @param {{ voiceId: string, format: string, text: string, speed?: number | null, sentenceSilence?: number | null, speaker?: number | null }} parts */
+export function cacheKey({ voiceId, format, text, speed = null, sentenceSilence = null, speaker = null }) {
+  return JSON.stringify([voiceId, format, text, speed, sentenceSilence, speaker]);
 }

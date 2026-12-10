@@ -41,6 +41,49 @@ function normalizeRequestId(value) {
   return trimmed;
 }
 
+/** @returns {number | undefined} */
+function optionalNumber(value, name, min, max) {
+  if (value === undefined || value === null || value === "") return undefined;
+  const number = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(number) || number < min || number > max) {
+    throw new AppError(
+      400,
+      `bad_${name}`,
+      `${name} must be a number between ${min} and ${max}`,
+    );
+  }
+  return number;
+}
+
+/** Resolve a speaker id or a name from the voice's speaker_id_map. */
+function resolveSpeakerId(voice, value) {
+  if (value === undefined || value === null || value === "") return undefined;
+  let id;
+  if (typeof value === "number") {
+    id = value;
+  } else {
+    const text = String(value).trim();
+    if (/^\d+$/.test(text)) {
+      id = Number(text);
+    } else if (voice.speakerIdMap && Object.hasOwn(voice.speakerIdMap, text)) {
+      id = Number(voice.speakerIdMap[text]);
+    } else {
+      const names = Object.keys(voice.speakerIdMap || {});
+      const suffix = names.length ? `; available: ${names.join(", ")}` : "";
+      throw new AppError(400, "bad_speaker", `unknown speaker ${JSON.stringify(text)}${suffix}`);
+    }
+  }
+  const count = voice.numSpeakers || 1;
+  if (!Number.isInteger(id) || id < 0 || id >= count) {
+    throw new AppError(
+      400,
+      "bad_speaker",
+      `speaker must be an integer between 0 and ${Math.max(0, count - 1)}`,
+    );
+  }
+  return id;
+}
+
 /**
  * Merge query parameters with a JSON or text/plain POST body. Body fields win.
  *
@@ -67,12 +110,28 @@ function sayParams(req) {
       );
     }
   }
-  const pick = (key) => (body[key] !== undefined ? body[key] : query[key]);
+  const bodyValue = (key) => (body[key] !== undefined ? body[key] : undefined);
+  const queryValue = (key) => (query[key] !== undefined ? query[key] : undefined);
+  const pick = (key) => bodyValue(key) ?? queryValue(key);
+  const pickAny = (...keys) => {
+    for (const key of keys) {
+      const value = bodyValue(key);
+      if (value !== undefined) return value;
+    }
+    for (const key of keys) {
+      const value = queryValue(key);
+      if (value !== undefined) return value;
+    }
+    return undefined;
+  };
   return {
     text: pick("text"),
     lang: pick("lang"),
     voice: pick("voice"),
     format: pick("format"),
+    speed: pick("speed"),
+    sentenceSilence: pickAny("sentenceSilence", "sentence_silence"),
+    speaker: pick("speaker"),
   };
 }
 
@@ -420,6 +479,20 @@ export function createApp({
     if (params.format !== undefined && typeof params.format !== "string") {
       throw new AppError(400, "bad_format", "format must be a string");
     }
+    for (const [name, value] of [
+      ["speed", params.speed],
+      ["sentence_silence", params.sentenceSilence],
+      ["speaker", params.speaker],
+    ]) {
+      if (
+        value !== undefined &&
+        value !== null &&
+        typeof value !== "string" &&
+        typeof value !== "number"
+      ) {
+        throw new AppError(400, `bad_${name}`, `${name} must be a string or number`);
+      }
+    }
 
     const text = params.text ?? "";
     const lang = params.lang?.trim() ? params.lang : "en";
@@ -454,6 +527,17 @@ export function createApp({
       );
     }
     const voice = resolved.voice;
+    const speed = optionalNumber(params.speed, "speed", 0.5, 2.0);
+    const sentenceSilence = optionalNumber(
+      params.sentenceSilence,
+      "sentence_silence",
+      0,
+      2.0,
+    );
+    const speaker = resolveSpeakerId(voice, params.speaker);
+    // Piper's --length-scale is the inverse of intuitive speed: 2 means twice
+    // as fast, which is --length-scale 0.5.
+    const lengthScale = speed !== undefined ? 1 / speed : undefined;
 
     const controller = new AbortController();
     const timeout = setTimeout(
@@ -474,7 +558,16 @@ export function createApp({
     let onAbort = () => {};
     /** @type {ReturnType<SingleFlight["begin"]> | null} */
     let entry = null;
-    const key = cacheEnabled ? cacheKey({ voiceId: voice.id, format, text }) : null;
+    const key = cacheEnabled
+      ? cacheKey({
+          voiceId: voice.id,
+          format,
+          text,
+          speed: speed ?? null,
+          sentenceSilence: sentenceSilence ?? null,
+          speaker: speaker ?? null,
+        })
+      : null;
 
     try {
       // Cache hits and single-flight followers do not consume a synthesis slot.
@@ -519,7 +612,11 @@ export function createApp({
       acquired = true;
 
       try {
-        worker = takePiper(voice);
+        worker = takePiper(voice, {
+          lengthScale,
+          speaker,
+          sentenceSilence,
+        });
       } catch (error) {
         throw new UpstreamError("piper", error.message);
       }
@@ -644,7 +741,7 @@ export function createApp({
 
       logger.debug?.(
         `say ok voice=${voice.id} format=${format} chars=${text.length} ` +
-          `cache=${key ? "miss" : "off"} ms=${now() - startedAt}`,
+          `speed=${speed ?? 1} cache=${key ? "miss" : "off"} ms=${now() - startedAt}`,
       );
     } catch (error) {
       if (entry && !entry.settled) entry.reject(error);

@@ -5,6 +5,9 @@
 --   tts.format     dfpwm (default), pcm_u8, or pcm_s8
 --   tts.lang       language key (default en)
 --   tts.voice      voice id within the language
+--   tts.speed      speech speed, 0.5..2 (>1 faster)
+--   tts.sentenceSilence  seconds of silence between sentences, 0..2
+--   tts.speaker    speaker id or name for multi-speaker voices
 --   tts.volume     speaker volume, 0..3
 --   tts.timeout    request timeout in seconds (with tts.httpOptions)
 --   tts.httpOptions  true on the Computercraft-Legacy fork to use its
@@ -27,6 +30,10 @@ local opts = {
   format = settings.get("tts.format") or "dfpwm",
   lang = settings.get("tts.lang") or "en",
   voice = settings.get("tts.voice"),
+  speed = settings.get("tts.speed"),
+  sentence_silence = settings.get("tts.sentenceSilence")
+    or settings.get("tts.sentence_silence"),
+  speaker = settings.get("tts.speaker"),
   volume = settings.get("tts.volume"),
   timeout = settings.get("tts.timeout"),
   http_options = settings.get("tts.httpOptions"),
