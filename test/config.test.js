@@ -42,6 +42,20 @@ test("loads cache defaults and validates cache settings", () => {
   assert.throws(() => loadConfig({ CACHE_TTL_MS: "1.5" }), ConfigError);
 });
 
+test("loads security, rate limit, and logging settings", () => {
+  const config = loadConfig({});
+  assert.equal(config.authToken, "");
+  assert.equal(config.trustProxy, false);
+  assert.equal(config.rateLimitRpm, 0);
+  assert.equal(config.rateLimitBurst, 10);
+  assert.equal(config.logRequests, true);
+  assert.equal(loadConfig({ AUTH_TOKEN: " secret " }).authToken, "secret");
+  assert.equal(loadConfig({ TRUST_PROXY: "1" }).trustProxy, true);
+  assert.equal(loadConfig({ LOG_REQUESTS: "0" }).logRequests, false);
+  assert.throws(() => loadConfig({ RATE_LIMIT_RPM: "-1" }), ConfigError);
+  assert.throws(() => loadConfig({ RATE_LIMIT_BURST: "0" }), ConfigError);
+});
+
 test("parses booleans", () => {
   assert.throws(() => loadConfig({ PREWARM: "maybe" }), ConfigError);
   for (const value of ["0", "false", "off", "no"]) {

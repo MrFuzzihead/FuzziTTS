@@ -1,3 +1,4 @@
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import express from "express";
 import { pipeline } from "node:stream/promises";
 import { AudioCache, SingleFlight, cacheKey } from "./cache.js";
@@ -7,6 +8,8 @@ import {
   RequestTimeoutError,
   UpstreamError,
 } from "./errors.js";
+import { Metrics } from "./metrics.js";
+import { RateLimiter } from "./rate-limit.js";
 import { DEFAULT_FORMAT, FORMATS } from "./transcode.js";
 
 /** Wrap an async route so Express 4 forwards rejections to the error handler. */
@@ -19,6 +22,23 @@ function asyncHandler(fn) {
 /** @param {AbortSignal} signal */
 function abortReason(signal) {
   return signal.reason instanceof Error ? signal.reason : new ClientClosedError();
+}
+
+/** Constant-time-ish token comparison; length mismatch is rejected first. */
+function tokenMatches(provided, expected) {
+  if (!provided || !expected) return false;
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+/** Accept a short, safe incoming request id; otherwise generate a UUID. */
+function normalizeRequestId(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(trimmed)) return null;
+  return trimmed;
 }
 
 /**
@@ -157,6 +177,7 @@ async function settleChildren(promises, ms = 2000) {
  * @param {{ cacheStatus: string, voice: any, format: string, text: string, ttlMs: number }} options
  */
 function serveBuffer(res, buffer, { cacheStatus, voice, format, text, ttlMs }) {
+  res.locals.cacheStatus = cacheStatus;
   const maxAge = Math.max(0, Math.floor(ttlMs / 1000));
   res.writeHead(200, {
     "content-type": "application/octet-stream",
@@ -181,6 +202,8 @@ function serveBuffer(res, buffer, { cacheStatus, voice, format, text, ttlMs }) {
  *   getRuntimeStats?: () => { spare?: boolean } | undefined,
  *   cache?: import("./cache.js").AudioCache,
  *   singleFlight?: import("./cache.js").SingleFlight,
+ *   rateLimiter?: import("./rate-limit.js").RateLimiter,
+ *   metrics?: import("./metrics.js").Metrics,
  *   logger?: Console,
  *   now?: () => number,
  * }} options
@@ -194,6 +217,8 @@ export function createApp({
   getRuntimeStats,
   cache,
   singleFlight,
+  rateLimiter,
+  metrics,
   logger = console,
   now = Date.now,
 }) {
@@ -217,9 +242,86 @@ export function createApp({
       now,
     });
   const inflight = singleFlight ?? new SingleFlight();
+  const rate =
+    rateLimiter ??
+    new RateLimiter({
+      rpm: config.rateLimitRpm,
+      burst: config.rateLimitBurst,
+      now,
+    });
+  const appMetrics = metrics ?? new Metrics();
+  const startedAt = now();
+  const authToken = String(config.authToken || "").trim();
 
   const app = express();
   app.disable("x-powered-by");
+  if (config.trustProxy) app.set("trust proxy", true);
+
+  app.locals.audioCache = audioCache;
+  app.locals.inflight = inflight;
+  app.locals.metrics = appMetrics;
+  app.locals.rateLimiter = rate;
+
+  // Request id + completion logging/metrics. This runs before auth and body
+  // parsing so rejected requests still get an id and a log line.
+  app.use((req, res, next) => {
+    const requestId = normalizeRequestId(req.get("x-request-id")) ?? randomUUID();
+    req.id = requestId;
+    res.setHeader("x-request-id", requestId);
+    const started = now();
+    let recorded = false;
+    const record = (statusOverride) => {
+      if (recorded) return;
+      recorded = true;
+      const status = statusOverride ?? res.statusCode;
+      const durationMs = Math.max(0, now() - started);
+      if (req.path === "/say") {
+        appMetrics.recordSay({
+          status,
+          durationMs,
+          cacheStatus: res.locals.cacheStatus ?? "none",
+        });
+        if (config.logRequests) {
+          logger.info?.(
+            `${req.method} /say ${status} ${durationMs}ms id=${requestId} ip=${req.ip ?? "unknown"}`,
+          );
+        }
+      }
+    };
+    res.on("finish", () => record());
+    res.on("close", () => {
+      if (!res.writableEnded) record(499);
+    });
+    next();
+  });
+
+  // Optional bearer/API-key auth. /healthz stays open for Docker.
+  app.use((req, res, next) => {
+    if (!authToken || req.path === "/healthz") return next();
+    const authorization = req.get("authorization") || "";
+    const bearer = /^Bearer\s+(.+)$/i.exec(authorization)?.[1]?.trim() || "";
+    const apiKey = (req.get("x-api-key") || "").trim();
+    if (tokenMatches(bearer, authToken) || tokenMatches(apiKey, authToken)) return next();
+    appMetrics.recordAuthFailure();
+    res
+      .status(401)
+      .set("www-authenticate", 'Bearer realm="fuzzitts"')
+      .set("content-type", "text/plain; charset=utf-8")
+      .send("unauthorized");
+  });
+
+  // Rate limit /say before parsing a body or touching the synthesis queue.
+  app.use((req, res, next) => {
+    if (req.path !== "/say") return next();
+    const result = rate.take(req.ip ?? "unknown");
+    if (result.ok) return next();
+    appMetrics.recordRateLimited();
+    res
+      .set("retry-after", String(result.retryAfter))
+      .status(429)
+      .set("content-type", "text/plain; charset=utf-8")
+      .send("rate limit exceeded");
+  });
 
   // Accept JSON or plain text for POST /say, plus the historical GET query.
   // The body limit leaves room for JSON overhead and multi-byte characters;
@@ -230,9 +332,6 @@ export function createApp({
   );
   app.use(express.json({ limit: bodyLimit, strict: false }));
   app.use(express.text({ limit: bodyLimit, type: "text/plain" }));
-
-  app.locals.audioCache = audioCache;
-  app.locals.inflight = inflight;
 
   const readiness = () => {
     const result = registry.resolve({ lang: config.defaultVoice, langExplicit: true });
@@ -284,7 +383,25 @@ export function createApp({
       voices: registry.listAvailable(),
       cache: audioCache.stats,
       inflight: inflight.size,
+      auth: Boolean(authToken),
+      rateLimit: rate.stats,
     });
+  });
+
+  app.get("/metrics", (_req, res) => {
+    const runtimeStats = getRuntimeStats?.();
+    const body = appMetrics.render({
+      cache: audioCache.stats,
+      limiter: limiter.stats,
+      runtime: runtimeStats,
+      rateLimit: rate.stats,
+      inflight: inflight.size,
+      voices: registry.available.length,
+      uptimeSeconds: Math.max(0, Math.floor((now() - startedAt) / 1000)),
+    });
+    res
+      .set("content-type", "text/plain; version=0.0.4; charset=utf-8")
+      .send(body);
   });
 
   const sayHandler = asyncHandler(async (req, res) => {
@@ -470,10 +587,11 @@ export function createApp({
         ff.stdout.on("data", onData);
       }
 
+      res.locals.cacheStatus = key ? "MISS" : "BYPASS";
       res.writeHead(200, {
         "content-type": "application/octet-stream",
         "cache-control": "no-store",
-        "x-cache": key ? "MISS" : "BYPASS",
+        "x-cache": res.locals.cacheStatus,
         "x-voice": voice.id,
         "x-format": format,
         "x-sample-rate": String(voice.sampleRate),
@@ -555,7 +673,7 @@ export function createApp({
 
   // Express identifies error middleware by arity; `_next` must stay.
   // eslint-disable-next-line no-unused-vars
-  app.use((error, _req, res, _next) => {
+  app.use((error, req, res, _next) => {
     let status;
     let code;
     let message;
@@ -583,16 +701,16 @@ export function createApp({
     }
 
     if (code === "client_closed" || res.destroyed) {
-      logger.debug?.(`say canceled (${code})`);
+      logger.debug?.(`say canceled (${code}) id=${req.id}`);
       return;
     }
     if (status >= 500) {
-      logger.error?.(`say failed (${code}): ${error?.stack ?? error}`);
+      logger.error?.(`say failed (${code}) id=${req.id}: ${error?.stack ?? error}`);
     } else {
-      logger.warn?.(`say rejected (${code}): ${message}`);
+      logger.warn?.(`say rejected (${code}) id=${req.id}: ${message}`);
     }
     if (res.writableEnded) {
-      logger.warn?.(`response already ended before error (${code})`);
+      logger.warn?.(`response already ended before error (${code}) id=${req.id}`);
       return;
     }
     if (res.headersSent) {

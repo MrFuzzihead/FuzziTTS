@@ -50,6 +50,7 @@ export function startServer({ env = process.env, logger = console } = {}) {
     shuttingDown = true;
     logger.info?.(`received ${signal}; shutting down`);
     runtime.shutdown();
+    app.locals.rateLimiter?.dispose?.();
     server.close((error) => {
       if (error) logger.error?.(`server close failed: ${error.message}`);
       process.exit(error ? 1 : 0);

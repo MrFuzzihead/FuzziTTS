@@ -28,6 +28,11 @@ services:
       CACHE_MAX_BYTES: "${CACHE_MAX_BYTES:-33554432}"
       CACHE_MAX_ENTRY_BYTES: "${CACHE_MAX_ENTRY_BYTES:-8388608}"
       CACHE_TTL_MS: "${CACHE_TTL_MS:-3600000}"
+      AUTH_TOKEN: "${AUTH_TOKEN:-}"
+      TRUST_PROXY: "${TRUST_PROXY:-0}"
+      RATE_LIMIT_RPM: "${RATE_LIMIT_RPM:-0}"
+      RATE_LIMIT_BURST: "${RATE_LIMIT_BURST:-10}"
+      LOG_REQUESTS: "${LOG_REQUESTS:-1}"
       # PIPER_BIN: "piper"
       # FFMPEG_BIN: "ffmpeg"
     # By default, the bundled en_US-amy voice baked into the image is used,

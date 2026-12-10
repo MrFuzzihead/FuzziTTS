@@ -76,5 +76,10 @@ export function loadConfig(env = process.env, { cwd = process.cwd() } = {}) {
       max: 1024 * 1024 * 1024,
     }),
     cacheTtlMs: readInt(env, "CACHE_TTL_MS", 3_600_000, { min: 0, max: 86_400_000 }),
+    authToken: (env.AUTH_TOKEN || "").trim(),
+    trustProxy: readBool(env, "TRUST_PROXY", false),
+    rateLimitRpm: readInt(env, "RATE_LIMIT_RPM", 0, { min: 0, max: 100_000 }),
+    rateLimitBurst: readInt(env, "RATE_LIMIT_BURST", 10, { min: 1, max: 100_000 }),
+    logRequests: readBool(env, "LOG_REQUESTS", true),
   };
 }

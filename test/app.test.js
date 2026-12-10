@@ -430,3 +430,111 @@ test("does not cache responses above the entry cap", async (t) => {
   }
   assert.equal(taken, 2);
 });
+
+test("optional auth protects routes but leaves health open", async (t) => {
+  const server = await startTestServer({
+    env: { AUTH_TOKEN: "secret", LOG_REQUESTS: "0" },
+  });
+  t.after(() => server.close());
+
+  assert.equal((await fetch(sayUrl(server, { text: "A" }))).status, 401);
+  assert.equal((await fetch(`${server.baseUrl}/voices`)).status, 401);
+  assert.equal((await fetch(`${server.baseUrl}/metrics`)).status, 401);
+  assert.equal((await fetch(`${server.baseUrl}/healthz`)).status, 200);
+
+  const bearer = await fetch(sayUrl(server, { text: "A" }), {
+    headers: { authorization: "Bearer secret" },
+  });
+  assert.equal(bearer.status, 200);
+  await readBody(bearer);
+
+  const apiKey = await fetch(sayUrl(server, { text: "B" }), {
+    headers: { "x-api-key": "secret" },
+  });
+  assert.equal(apiKey.status, 200);
+  await readBody(apiKey);
+
+  const wrong = await fetch(sayUrl(server, { text: "C" }), {
+    headers: { authorization: "Bearer nope" },
+  });
+  assert.equal(wrong.status, 401);
+
+  const metrics = await fetch(`${server.baseUrl}/metrics`, {
+    headers: { authorization: "Bearer secret" },
+  });
+  assert.equal(metrics.status, 200);
+  assert.match(await metrics.text(), /fuzzitts_auth_failures_total 4/);
+});
+
+test("rate limit returns 429 with Retry-After and refills", { timeout: 10_000 }, async (t) => {
+  const server = await startTestServer({
+    env: { RATE_LIMIT_RPM: "60", RATE_LIMIT_BURST: "1", LOG_REQUESTS: "0" },
+    fakeEnv: { FAKE_PIPER_DURATION_MS: "5" },
+  });
+  t.after(() => server.close());
+
+  const first = await fetch(sayUrl(server, { text: "A" }));
+  assert.equal(first.status, 200);
+  await readBody(first);
+
+  const second = await fetch(sayUrl(server, { text: "A" }));
+  assert.equal(second.status, 429);
+  assert.ok(Number(second.headers.get("retry-after")) >= 1);
+  assert.match(await second.text(), /rate limit exceeded/);
+
+  const metrics = await fetch(`${server.baseUrl}/metrics`);
+  assert.equal(metrics.status, 200);
+  assert.match(await metrics.text(), /fuzzitts_rate_limited_total 1/);
+
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  const third = await fetch(sayUrl(server, { text: "A" }));
+  assert.equal(third.status, 200);
+  await readBody(third);
+});
+
+test("sets and echoes request ids and logs /say completions", async (t) => {
+  const server = await startTestServer({ env: { LOG_REQUESTS: "1" } });
+  t.after(() => server.close());
+
+  const response = await fetch(sayUrl(server, { text: "A" }), {
+    headers: { "x-request-id": "test-123" },
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("x-request-id"), "test-123");
+  await readBody(response);
+
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const log = server.logger.entries.find(
+    (entry) => entry.level === "info" && /GET \/say 200/.test(entry.message),
+  );
+  assert.ok(log, JSON.stringify(server.logger.entries));
+  assert.match(log.message, /id=test-123/);
+  assert.ok(!log.message.includes("text="));
+
+  const invalid = await fetch(`${server.baseUrl}/healthz`, {
+    headers: { "x-request-id": "bad id!" },
+  });
+  const generated = invalid.headers.get("x-request-id");
+  assert.notEqual(generated, "bad id!");
+  assert.match(generated, /^[0-9a-f-]{36}$/);
+});
+
+test("GET /metrics reports counters and gauges", async (t) => {
+  const server = await startTestServer({ env: { LOG_REQUESTS: "0" } });
+  t.after(() => server.close());
+
+  const before = await (await fetch(`${server.baseUrl}/metrics`)).text();
+  assert.match(before, /fuzzitts_say_requests_total 0/);
+  assert.match(before, /fuzzitts_cache_enabled 1/);
+  assert.match(before, /fuzzitts_uptime_seconds \d+/);
+
+  const say = await fetch(sayUrl(server, { text: "A" }));
+  assert.equal(say.status, 200);
+  await readBody(say);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const after = await (await fetch(`${server.baseUrl}/metrics`)).text();
+  assert.match(after, /fuzzitts_say_requests_total 1/);
+  assert.match(after, /fuzzitts_say_responses_total\{status="200"\} 1/);
+  assert.match(after, /fuzzitts_say_cache_total\{result="miss"\} 1/);
+});

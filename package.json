@@ -5,8 +5,8 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test --test-concurrency=1 test/config.test.js test/cache.test.js test/voices.test.js test/app.test.js test/perf.test.js",
-    "test:watch": "node --test --watch test/config.test.js test/cache.test.js test/voices.test.js test/app.test.js test/perf.test.js"
+    "test": "node --test --test-concurrency=1 test/config.test.js test/cache.test.js test/rate-limit.test.js test/metrics.test.js test/voices.test.js test/app.test.js test/perf.test.js",
+    "test:watch": "node --test --watch test/config.test.js test/cache.test.js test/rate-limit.test.js test/metrics.test.js test/voices.test.js test/app.test.js test/perf.test.js"
   },
   "engines": {
     "node": ">=18"

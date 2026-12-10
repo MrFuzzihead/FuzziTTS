@@ -100,8 +100,9 @@ npm start
 | `GET /say?text=...` | Synthesize text. Optional `lang`, `voice`, `format`.            |
 | `POST /say`         | Synthesize from a JSON object (`{ "text": ... }`) or a `text/plain` body. Query parameters also work; body fields win. |
 | `GET /voices`       | JSON list of installed voices.                                  |
-| `GET /healthz`      | Readiness probe. `200` when the default voice is usable; `503` when it is missing or the prewarmed worker could not start. |
+| `GET /healthz`      | Readiness probe. `200` when the default voice is usable; `503` when it is missing or the prewarmed worker could not start. Never requires auth. |
 | `GET /info`         | JSON: supported formats, limits, cache stats, and installed voices. |
+| `GET /metrics`      | Prometheus text metrics. Requires auth when `AUTH_TOKEN` is set. |
 
 `format` is one of `dfpwm` (default), `pcm_u8`, or `pcm_s8`. All output is
 48 kHz mono. Responses include `X-Voice`, `X-Format`, `X-Sample-Rate`,
@@ -130,8 +131,10 @@ code the client can act on:
 | Status | Meaning |
 |--------|---------|
 | `400`  | Missing/blank text, bad format, bad parameter, malformed JSON. |
+| `401`  | Missing or invalid `AUTH_TOKEN` credentials. |
 | `404`  | Unknown language or voice. |
 | `413`  | Text exceeds `MAX_TEXT`, or the request body is too large. |
+| `429`  | Per-IP rate limit exceeded; honor `Retry-After`. |
 | `502`  | Piper or ffmpeg failed before/while producing audio. |
 | `503`  | Voice not installed, queue full, queue timeout, or shutting down. |
 | `504`  | Synthesis exceeded `SYNTH_TIMEOUT_MS`. |
@@ -142,6 +145,21 @@ unique bare name (`amy`). An explicit `lang` prevents a cross-language
 fallback: `?lang=de&voice=amy` is a `404`, not English audio. Installed voices
 are discovered from the model directory at startup; `GET /voices` lists them.
 
+### Security and observability
+
+- `AUTH_TOKEN` enables bearer/`X-Api-Key` auth for every route except
+  `/healthz`. `GET /healthz` stays open so Docker healthchecks work.
+- `RATE_LIMIT_RPM` and `RATE_LIMIT_BURST` enable a per-IP token bucket for
+  `/say`; rejected requests get `429` with `Retry-After`. `0` disables it.
+- `TRUST_PROXY=1` uses `X-Forwarded-For` for `req.ip`; only enable it behind a
+  trusted reverse proxy.
+- `GET /metrics` returns Prometheus text: request/status/cache counters,
+  duration summary, queue depth, worker/cache gauges, and auth/rate-limit
+  counters.
+- Every response carries `X-Request-Id` (an incoming valid id is echoed).
+  With `LOG_REQUESTS=1`, each `/say` completion logs method, status, duration,
+  request id, and client IP — never the text.
+
 See [`PIPER_TTS_CC.md`](./PIPER_TTS_CC.md) for the design details and
 troubleshooting.
 
@@ -149,6 +167,10 @@ troubleshooting.
 
 > The mod already ships `cc.audio.tts`; prefer it on current installs.
 > `cc/tts.lua` is a standalone fallback for older computers.
+>
+> If you enable `AUTH_TOKEN`, the client must send `Authorization: Bearer` or
+> `X-Api-Key`. The bundled standalone client gains a `headers` option in the
+> next client update.
 
 1. **Whitelist the host** in the mod config `http_whitelist` (e.g. `localhost`).
 2. Install the client onto a computer:
@@ -183,6 +205,11 @@ troubleshooting.
 | `CACHE_MAX_BYTES`   | `33554432` | Total cache size in bytes. |
 | `CACHE_MAX_ENTRY_BYTES` | `8388608` | Largest clip that will be cached; larger clips still stream. |
 | `CACHE_TTL_MS`      | `3600000`  | Cache entry lifetime. |
+| `AUTH_TOKEN`        | *(empty)*  | Enables bearer/`X-Api-Key` auth except on `/healthz`. |
+| `TRUST_PROXY`       | `0`        | Use `X-Forwarded-For` for `req.ip` behind a trusted proxy. |
+| `RATE_LIMIT_RPM`    | `0`        | Per-IP `/say` refill rate; `0` disables rate limiting. |
+| `RATE_LIMIT_BURST`  | `10`       | Per-IP bucket capacity when rate limiting is enabled. |
+| `LOG_REQUESTS`      | `1`        | Log one line per `/say` completion. |
 
 Each installed voice needs both `<voice>.onnx` and `<voice>.onnx.json`. The
 service reads the sample rate from the config, discovers models in

@@ -147,6 +147,7 @@ export async function startTestServer({
       if (closed) return;
       closed = true;
       runtime.shutdown();
+      app.locals.rateLimiter?.dispose?.();
       const done = new Promise((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
       });
