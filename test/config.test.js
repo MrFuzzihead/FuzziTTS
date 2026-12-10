@@ -1,0 +1,46 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import path from "node:path";
+import { ConfigError, loadConfig } from "../src/config.js";
+
+test("loads defaults", () => {
+  const config = loadConfig({});
+  assert.equal(config.host, "0.0.0.0");
+  assert.equal(config.port, 8080);
+  assert.equal(config.maxText, 1000);
+  assert.equal(config.maxConcurrency, 1);
+  assert.equal(config.maxQueue, 32);
+  assert.equal(config.prewarm, true);
+  assert.equal(config.defaultVoice, "en");
+});
+
+test("rejects invalid integers instead of producing NaN", () => {
+  const invalid = [
+    { MAX_TEXT: "abc" },
+    { MAX_TEXT: "0" },
+    { MAX_TEXT: "-1" },
+    { PORT: "abc" },
+    { PORT: "70000" },
+    { MAX_CONCURRENCY: "0" },
+    { MAX_QUEUE: "-1" },
+  ];
+  for (const env of invalid) {
+    assert.throws(() => loadConfig(env), ConfigError, JSON.stringify(env));
+  }
+  assert.throws(() => loadConfig({ MAX_TEXT: "1.5" }), ConfigError);
+});
+
+test("parses booleans", () => {
+  assert.throws(() => loadConfig({ PREWARM: "maybe" }), ConfigError);
+  for (const value of ["0", "false", "off", "no"]) {
+    assert.equal(loadConfig({ PREWARM: value }).prewarm, false, value);
+  }
+  for (const value of ["1", "true", "on", "yes"]) {
+    assert.equal(loadConfig({ PREWARM: value }).prewarm, true, value);
+  }
+});
+
+test("resolves the model directory against cwd", () => {
+  const config = loadConfig({ PIPER_MODEL_DIR: "voices" }, { cwd: "/srv/app" });
+  assert.equal(config.modelDir, path.resolve("/srv/app", "voices"));
+});

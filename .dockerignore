@@ -1,0 +1,17 @@
+# Keep the build context small and reproducible.
+node_modules
+npm-debug.log*
+.git
+.gitignore
+.idea
+.junie
+.pi
+.env
+.env.*
+!.env.example
+models
+test
+test-support
+AUDIT_FINDINGS.md
+*.log
+*.tmp

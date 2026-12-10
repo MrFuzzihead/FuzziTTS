@@ -77,6 +77,13 @@ only if your `ffmpeg` build lacks the DFPWM encoder (see §6).
 
 ## 3. Reference implementation (Node + Express + Piper + ffmpeg)
 
+> **Historical note.** The code embedded in this section is the original
+> reference implementation. The canonical, maintained service lives in
+> [`server.js`](./server.js) and [`src/`](./src): it uses one Piper process per
+> utterance plus a prewarmed spare, a bounded queue, strict voice resolution,
+> and request timeouts. See [`README.md`](./README.md) for the current HTTP
+> contract and configuration.
+
 ### `server.js`
 
 ```js
@@ -391,6 +398,10 @@ both transparently.
 
 ## 7. Configuration
 
+> The current configuration includes concurrency/queue limits, timeouts,
+> prewarming, and `DEFAULT_VOICE`. See the table in
+> [`README.md`](./README.md#configuration) for the maintained list.
+
 | Env var           | Default    | Meaning                    |
 |-------------------|------------|----------------------------|
 | `PORT`            | `8080`     | HTTP listen port           |
@@ -401,7 +412,8 @@ both transparently.
 
 ### Adding voices
 
-Drop the `.onnx` + `.onnx.json` pair into `models/`, then add a line to `VOICES`:
+Drop the `.onnx` + `.onnx.json` pair into `models/`, then add a line to
+`VOICES` (renamed `DEFAULT_VOICE_FILES` in the current `src/voices.js`):
 
 ```js
 "en/ryan": "en_US-ryan-high.onnx",   // → ?lang=en&voice=ryan
@@ -444,7 +456,7 @@ tts.speak(peripheral.find("speaker"), "one two three")
 | `Unknown encoder 'dfpwm'` / silence | ffmpeg < 5.1 — use `format=pcm_u8` or upgrade.                                                                                 |
 | `Domain not permitted` in-game      | Add the host to `http_whitelist` in the mod config.                                                                            |
 | Audio too fast/slow or garbled      | Sample-rate mismatch — keep each model's `.onnx.json` beside its `.onnx`.                                                      |
-| Long first-call latency             | Piper loads the model per request; keep a warm process or pre-load.                                                            |
+| Long first-call latency             | The default voice is prewarmed (`PREWARM=1`). The first request for a non-default voice pays its model-load cost.              |
 | Choppy playback                     | Client back-pressure loop required — always wrap `playAudio` in the `speaker_audio_empty` loop (the bundled client does this). |
 
 ---

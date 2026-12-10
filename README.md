@@ -35,7 +35,10 @@ speaker-ready stream.
 
 | Path                 | Purpose                                                            |
 |----------------------|--------------------------------------------------------------------|
-| `server.js`          | Node + Express HTTP service (text → Piper → ffmpeg → audio).       |
+| `server.js`          | Bootstrap: validated config, HTTP server, graceful shutdown.       |
+| `src/`               | Voice registry, Piper worker/queue, ffmpeg transcoder, routes.     |
+| `test/`              | Node test suite (functional + performance).                        |
+| `test-support/`      | Fake Piper/ffmpeg child processes and shared test helpers.         |
 | `package.json`       | Node project manifest / dependencies.                              |
 | `Dockerfile`         | Container image bundling Node, ffmpeg, Piper, and a default voice. |
 | `docker-compose.yml` | One-command build/run with healthcheck and optional model volume.  |
@@ -65,8 +68,9 @@ Compose works out of the box with the voice baked into the image. To manage
 voices from the host, uncomment the `volumes:` bind mount in
 `docker-compose.yml` (and populate `./models` first — see the comments there).
 To publish on a different host port, set `HOST_PORT` (the container always
-listens on `8080`), e.g. `HOST_PORT=8085 docker compose up -d`. `MAX_TEXT` and
-other settings can likewise be overridden via env vars or a `.env` file.
+listens on `8080`), e.g. `HOST_PORT=8085 docker compose up -d`; use that port in
+the URLs below. Copy `.env.example` to `.env` to override `MAX_TEXT`,
+concurrency/queue limits, timeouts, `PREWARM`, and `DEFAULT_VOICE`.
 
 ### Local
 
@@ -91,16 +95,41 @@ npm start
 
 ## HTTP contract
 
-|                     |                                                      |
-|---------------------|------------------------------------------------------|
-| `GET /say?text=...` | Synthesize text. Optional `lang`, `voice`, `format`. |
-| `GET /healthz`      | Liveness probe → `200 {"ok":true}`.                  |
+|                     |                                                                 |
+|---------------------|-----------------------------------------------------------------|
+| `GET /say?text=...` | Synthesize text. Optional `lang`, `voice`, `format`.            |
+| `GET /healthz`      | Readiness probe. `200` when the default voice is usable; `503` when it is missing or the prewarmed worker could not start. |
+| `GET /info`         | JSON: supported formats, limits, and installed voices.          |
 
 `format` is one of `dfpwm` (default), `pcm_u8`, or `pcm_s8`. All output is
-48 kHz mono. See [`PIPER_TTS_CC.md`](./PIPER_TTS_CC.md) for the full contract,
-configuration options, and troubleshooting.
+48 kHz mono. Responses include `X-Voice`, `X-Format`, `X-Sample-Rate`, and
+`X-Text-Length`.
+
+`MAX_TEXT` is enforced, not silently truncated: an oversized request gets
+`413 text too long`. Other failures use a short plain-text body and a status
+code the client can act on:
+
+| Status | Meaning |
+|--------|---------|
+| `400`  | Missing/blank text, bad format, bad parameter. |
+| `404`  | Unknown language or voice. |
+| `413`  | Text exceeds `MAX_TEXT`. |
+| `502`  | Piper or ffmpeg failed before/while producing audio. |
+| `503`  | Voice not installed, queue full, queue timeout, or shutting down. |
+| `504`  | Synthesis exceeded `SYNTH_TIMEOUT_MS`. |
+
+Voice lookup accepts a full id (`en_US-amy-low`), `lang/voice` (`en/ryan`),
+`lang_REGION/voice` (`en_US/amy`), a language or region (`en`, `en_US`), or a
+unique bare name (`amy`). An explicit `lang` prevents a cross-language
+fallback: `?lang=de&voice=amy` is a `404`, not English audio.
+
+See [`PIPER_TTS_CC.md`](./PIPER_TTS_CC.md) for the design details and
+troubleshooting.
 
 ## In-game setup
+
+> The mod already ships `cc.audio.tts`; prefer it on current installs.
+> `cc/tts.lua` is a standalone fallback for older computers.
 
 1. **Whitelist the host** in the mod config `http_whitelist` (e.g. `localhost`).
 2. Install the client onto a computer:
@@ -117,13 +146,42 @@ configuration options, and troubleshooting.
 
 ## Configuration
 
-| Env var           | Default    | Meaning                    |
-|-------------------|------------|----------------------------|
-| `PORT`            | `8080`     | HTTP listen port           |
-| `PIPER_BIN`       | `piper`    | Piper executable           |
-| `FFMPEG_BIN`      | `ffmpeg`   | ffmpeg executable          |
-| `PIPER_MODEL_DIR` | `./models` | Where `.onnx` models live  |
-| `MAX_TEXT`        | `1000`     | Max characters per request |
+| Env var             | Default    | Meaning |
+|---------------------|------------|---------|
+| `HOST`              | `0.0.0.0`  | Bind address. Use `127.0.0.1` to restrict to the host. |
+| `PORT`              | `8080`     | HTTP listen port. |
+| `PIPER_BIN`         | `piper`    | Piper executable. |
+| `FFMPEG_BIN`        | `ffmpeg`   | ffmpeg executable. |
+| `PIPER_MODEL_DIR`   | `./models` | Where `.onnx` models and their `.onnx.json` configs live. |
+| `MAX_TEXT`          | `1000`     | Max characters per request; longer gets `413`. |
+| `MAX_CONCURRENCY`   | `1`        | Utterances synthesized in parallel. Each holds a model in RAM. |
+| `MAX_QUEUE`         | `32`       | Waiting requests before `503`. |
+| `QUEUE_TIMEOUT_MS`  | `30000`    | Max wait in the queue. |
+| `SYNTH_TIMEOUT_MS`  | `120000`   | Total request deadline (queue + synth + streaming). |
+| `PREWARM`           | `1`        | Keep a warm default-voice worker. Set `0` to save RAM. |
+| `DEFAULT_VOICE`     | `en`       | Voice alias prewarmed and checked by `/healthz`. |
+
+Each installed voice needs both `<voice>.onnx` and `<voice>.onnx.json`. The
+service reads the sample rate from the config and marks a voice unavailable if
+either file is missing. The known voices are listed in `DEFAULT_VOICE_FILES`
+(`src/voices.js`); to add one, add its filename there and place the pair in
+`PIPER_MODEL_DIR`. The registry derives `lang/name`, region, full-id, and
+unique bare-name aliases from the filename.
+
+> `PREWARM=1` keeps one extra model loaded so the first request skips the
+> model-load wait. On a memory-constrained host, set `PREWARM=0`.
+
+## Development
+
+```bash
+npm install
+npm test
+```
+
+The suite uses fake `piper`/`ffmpeg` child processes, so it does not need voice
+models or ffmpeg installed. It covers sequential and concurrent requests, voice
+resolution, validation, queue/timeout behavior, aborts, health, and a small
+sequential/concurrent performance check.
 
 ## License
 
