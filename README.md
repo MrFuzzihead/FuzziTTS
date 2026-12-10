@@ -37,7 +37,7 @@ speaker-ready stream.
 |----------------------|--------------------------------------------------------------------|
 | `server.js`          | Bootstrap: validated config, HTTP server, graceful shutdown.       |
 | `src/`               | Voice registry, Piper worker/queue, ffmpeg transcoder, routes.     |
-| `test/`              | Node test suite (functional + performance).                        |
+| `test/`              | Node server tests and Lua client tests (Fengari).                   |
 | `test-support/`      | Fake Piper/ffmpeg child processes and shared test helpers.         |
 | `package.json`       | Node project manifest / dependencies.                              |
 | `Dockerfile`         | Container image bundling Node, ffmpeg, Piper, and a default voice. |
@@ -169,8 +169,9 @@ troubleshooting.
 > `cc/tts.lua` is a standalone fallback for older computers.
 >
 > If you enable `AUTH_TOKEN`, the client must send `Authorization: Bearer` or
-> `X-Api-Key`. The bundled standalone client gains a `headers` option in the
-> next client update.
+> `X-Api-Key`. The standalone `cc/tts.lua` accepts `opts.headers` (and
+> `speak.lua` reads `tts.apiKey`); the mod's `cc.audio.tts` needs its own
+> header option if you use it directly.
 
 1. **Whitelist the host** in the mod config `http_whitelist` (e.g. `localhost`).
 2. Install the client onto a computer:
@@ -184,6 +185,38 @@ troubleshooting.
    local speaker = peripheral.find("speaker")
    assert(tts.speak(speaker, "Reactor temperature nominal", { voice = "ryan" }))
    ```
+
+## Client settings
+
+The in-game `speak` program reads these from the ComputerCraft `settings` API.
+All are optional.
+
+```lua
+settings.set("tts.endpoint", "http://localhost:8080/say")
+settings.set("tts.apiKey", "optional-token")   -- sent as X-Api-Key
+settings.set("tts.format", "dfpwm")            -- dfpwm, pcm_u8, pcm_s8
+settings.set("tts.lang", "en")
+settings.set("tts.voice", "ryan")
+settings.set("tts.volume", 2)
+-- Computercraft-Legacy fork only: opt into the options-table timeout.
+-- settings.set("tts.httpOptions", true)
+settings.set("tts.timeout", 60)
+settings.save()
+```
+
+The client library also supports `opts.headers`, `opts.timeout`,
+`opts.http_options`, `opts.volume`, `opts.chunk_size`,
+`opts.play_chunk_samples`, and `opts.play_inter_chunk_sleep`. It splits
+decoded audio into `play_chunk_samples` (default 4096) slices to smooth
+playback, handles both the fork's table-based and stock CC:Tweaked's
+string-based DFPWM decoders, and surfaces HTTP error bodies instead of playing
+them as audio.
+
+`opts.timeout` is honored only when `http_options`/`tts.httpOptions` is enabled.
+The Computercraft-Legacy fork's `http.get` accepts an options table; stock
+CC:Tweaked uses its configured `http_timeout` (30 s by default). The client
+deliberately avoids `pcall` around `http.get` and playback because LuaJ 2.x
+cannot yield across `pcall`.
 
 ## Configuration
 
@@ -226,14 +259,23 @@ installed voice for the same language/region. The registry derives
 
 ```bash
 npm install
-npm test
+npm test          # Node server tests + Lua client tests
+npm run test:node
+npm run test:lua  # uses Fengari; no system Lua needed
 ```
 
-The suite uses fake `piper`/`ffmpeg` child processes, so it does not need voice
-models or ffmpeg installed. It covers sequential and concurrent requests, voice
-resolution and discovery, `GET`/`POST` input handling, cache hits and
-single-flight coalescing, validation, queue/timeout behavior, aborts, health,
-and a small sequential/concurrent performance check.
+The Node suite uses fake `piper`/`ffmpeg` child processes, so it does not need
+voice models or ffmpeg installed. It covers sequential and concurrent requests,
+voice resolution and discovery, `GET`/`POST` input handling, cache hits and
+single-flight coalescing, validation, rate limiting/auth, metrics, request ids,
+queue/timeout behavior, aborts, health, and a small sequential/concurrent
+performance check.
+
+The Lua suite runs `cc/tts.lua` under Fengari (a Lua VM in JavaScript, installed
+as a dev dependency) with stubs for `http`, `speaker`, and `cc.audio.dfpwm`.
+It covers URL encoding, PCM conversion, fork/stock DFPWM decoders, headers and
+timeouts, HTTP error bodies, zero-byte responses, volume validation, chunked
+playback, backpressure, and HTTP being disabled.
 
 ## License
 

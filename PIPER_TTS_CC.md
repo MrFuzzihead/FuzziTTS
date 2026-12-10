@@ -264,6 +264,11 @@ npm install && npm start
 
 ## 5. The ComputerCraft client
 
+> The maintained client is [`cc/tts.lua`](./cc/tts.lua); the copy embedded below
+> is the original reference. The current client adds header/timeout support,
+> HTTP error-body handling, zero-byte detection, volume validation, chunked
+> playback, a bounded speaker wait, and fork/stock DFPWM compatibility.
+
 Ship a Lua client in this repo so users can install it straight onto a computer.
 It depends only on stock CC:Tweaked APIs (`http`, `cc.audio.dfpwm`, `peripheral`),
 so it works whether or not the host mod bundles a built-in `cc.audio.tts` module.
