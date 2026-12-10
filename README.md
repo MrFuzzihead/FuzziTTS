@@ -39,7 +39,7 @@ speaker-ready stream.
 | `src/`               | Voice registry, Piper worker/queue, ffmpeg transcoder, routes.     |
 | `test/`              | Node server tests and Lua client tests (Fengari).                   |
 | `test-support/`      | Fake Piper/ffmpeg child processes and shared test helpers.         |
-| `.github/workflows/` | CI: `npm test` (Node + Lua) on Node 22.                             |
+| `.github/workflows/` | CI: Node + Lua tests, plus a Docker image smoke test.               |
 | `package.json`       | Node project manifest / dependencies.                              |
 | `Dockerfile`         | Container image bundling Node, ffmpeg, Piper, and a default voice. |
 | `docker-compose.yml` | One-command build/run with healthcheck and optional model volume.  |
@@ -184,7 +184,8 @@ troubleshooting.
 > If you enable `AUTH_TOKEN`, the client must send `Authorization: Bearer` or
 > `X-Api-Key`. The standalone `cc/tts.lua` accepts `opts.headers` (and
 > `speak.lua` reads `tts.apiKey`); the mod's `cc.audio.tts` needs its own
-> header option if you use it directly.
+> header option if you use it directly. The mod module also still uses
+> `pcall` around yielding HTTP/playback calls, which LuaJ 2.x cannot do.
 
 1. **Whitelist the host** in the mod config `http_whitelist` (e.g. `localhost`).
 2. Install the client onto a computer:
@@ -282,7 +283,8 @@ npm run test:node
 npm run test:lua  # uses Fengari; no system Lua needed
 ```
 
-CI runs `npm test` on Node 22 (see `.github/workflows/test.yml`).
+CI runs `npm test` on Node 22 (`.github/workflows/test.yml`) and a Docker
+image build + `/healthz` smoke test (`.github/workflows/docker.yml`).
 
 The Node suite uses fake `piper`/`ffmpeg` child processes, so it does not need
 voice models or ffmpeg installed. It covers sequential and concurrent requests,
