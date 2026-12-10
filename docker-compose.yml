@@ -4,6 +4,8 @@ services:
     image: fuzzitts
     container_name: fuzzitts
     restart: unless-stopped
+    init: true
+    stop_grace_period: 15s
     ports:
       # Change ONLY the host side to avoid clashes, e.g. HOST_PORT=8085.
       # The container always listens on 8080 (matched by the env + healthcheck).
@@ -13,8 +15,24 @@ services:
       # Leave PORT at 8080 — it must match the container side of the mapping
       # above and the healthcheck below. To publish elsewhere, set HOST_PORT.
       PORT: "8080"
+      HOST: "0.0.0.0"
       PIPER_MODEL_DIR: "/app/models"
       MAX_TEXT: "${MAX_TEXT:-1000}"
+      MAX_CONCURRENCY: "${MAX_CONCURRENCY:-1}"
+      MAX_QUEUE: "${MAX_QUEUE:-32}"
+      QUEUE_TIMEOUT_MS: "${QUEUE_TIMEOUT_MS:-30000}"
+      SYNTH_TIMEOUT_MS: "${SYNTH_TIMEOUT_MS:-120000}"
+      PREWARM: "${PREWARM:-1}"
+      DEFAULT_VOICE: "${DEFAULT_VOICE:-en}"
+      CACHE: "${CACHE:-1}"
+      CACHE_MAX_BYTES: "${CACHE_MAX_BYTES:-33554432}"
+      CACHE_MAX_ENTRY_BYTES: "${CACHE_MAX_ENTRY_BYTES:-8388608}"
+      CACHE_TTL_MS: "${CACHE_TTL_MS:-3600000}"
+      AUTH_TOKEN: "${AUTH_TOKEN:-}"
+      TRUST_PROXY: "${TRUST_PROXY:-0}"
+      RATE_LIMIT_RPM: "${RATE_LIMIT_RPM:-0}"
+      RATE_LIMIT_BURST: "${RATE_LIMIT_BURST:-10}"
+      LOG_REQUESTS: "${LOG_REQUESTS:-1}"
       # PIPER_BIN: "piper"
       # FFMPEG_BIN: "ffmpeg"
     # By default, the bundled en_US-amy voice baked into the image is used,
@@ -26,13 +44,15 @@ services:
     # returns an LFS pointer, not the real model):
     #   pip install piper-tts
     #   python -m piper.download_voices en_US-amy-low --download-dir ./models
-    # Then add any extra voices (e.g. ... en_US-ryan-high) and a matching
-    # entry in the VOICES map in server.js.
+    # Add extra voices by dropping `<voice>.onnx` + `<voice>.onnx.json` into
+    # ./models; the service discovers them at startup. Address them as
+    # `lang/name`, `lang_REGION/name`, the full id, or a unique bare name.
+    # The default `en` alias is pinned in src/voices.js.
     # volumes:
     #   - ./models:/app/models
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://localhost:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 10s
+      start_period: 30s

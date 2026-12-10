@@ -1,11 +1,25 @@
 {
+  "private": true,
   "name": "piper-tts-cc",
   "version": "1.0.0",
+  "description": "Self-hosted Piper TTS bridge for ComputerCraft speakers",
+  "license": "MIT",
   "type": "module",
   "main": "server.js",
-  "scripts": { "start": "node server.js" },
-  "engines": { "node": ">=18" },
-  "dependencies": { "express": "^4.21.2" }
+  "scripts": {
+    "start": "node server.js",
+    "test": "npm run test:node && npm run test:lua",
+    "test:node": "node --test --test-concurrency=1 test/config.test.js test/cache.test.js test/rate-limit.test.js test/metrics.test.js test/voices.test.js test/app.test.js test/perf.test.js",
+    "test:lua": "fengari test/lua/tts_test.lua",
+    "test:watch": "node --test --watch test/config.test.js test/cache.test.js test/rate-limit.test.js test/metrics.test.js test/voices.test.js test/app.test.js test/perf.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "fengari-node-cli": "^0.1.0"
+  }
 }
-
-

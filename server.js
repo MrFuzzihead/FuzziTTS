@@ -1,108 +1,91 @@
-import express from "express";
-import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
-import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { loadConfig } from "./src/config.js";
+import { loadVoices } from "./src/voices.js";
+import { createRuntime } from "./src/runtime.js";
+import { createApp } from "./src/app.js";
+import { createPiper } from "./src/piper.js";
+import { createFfmpeg } from "./src/transcode.js";
 
-const PORT = Number(process.env.PORT || 8080);
-const PIPER_BIN = process.env.PIPER_BIN || "piper";
-const FFMPEG_BIN = process.env.FFMPEG_BIN || "ffmpeg";
-const MODEL_DIR = process.env.PIPER_MODEL_DIR || "./models";
-const MAX_TEXT = Number(process.env.MAX_TEXT || 1000);
+/**
+ * Boot the HTTP service. Exported so tests and other entry points can start it
+ * with a custom environment/logger.
+ *
+ * @param {{ env?: Record<string, string | undefined>, logger?: Console }} [options]
+ */
+export function startServer({ env = process.env, logger = console } = {}) {
+  const config = loadConfig(env);
+  const registry = loadVoices({ modelDir: config.modelDir, logger });
 
-// Map "lang" or "lang/voice" → Piper model filename (relative to MODEL_DIR).
-// Download voices from https://huggingface.co/rhasspy/piper-voices
-const VOICES = {
-  en: "en_US-amy-low.onnx",
-  "en/amy": "en_US-amy-low.onnx",
-  "en/lessac": "en_US-lessac-medium.onnx",
-  "en/ryan": "en_US-ryan-high.onnx",
-  de: "de_DE-thorsten-medium.onnx",
-  fr: "fr_FR-siwis-medium.onnx",
-  es: "es_ES-davefx-medium.onnx",
-};
+  const defaultResult = registry.resolve({ lang: config.defaultVoice, langExplicit: true });
+  if (defaultResult.error) {
+    throw new Error(
+      `default voice ${JSON.stringify(config.defaultVoice)} is unavailable: ${defaultResult.error.message}`,
+    );
+  }
 
-// Speaker-ready encodings. All resample to 48 kHz mono first.
-const FORMAT_ARGS = {
-  dfpwm: ["-f", "dfpwm"],
-  pcm_u8: ["-f", "u8", "-acodec", "pcm_u8"],
-  pcm_s8: ["-f", "s8", "-acodec", "pcm_s8"],
-};
+  const runtime = createRuntime({ config, registry, logger, spawnPiper: createPiper });
+  const app = createApp({
+    config,
+    registry,
+    limiter: runtime.limiter,
+    takePiper: runtime.takePiper,
+    getRuntimeStats: runtime.stats,
+    createFfmpeg: ({ sampleRate, format }) =>
+      createFfmpeg({ bin: config.ffmpegBin, sampleRate, format }),
+    logger,
+  });
 
-function resolveModel(lang, voice) {
-  const key = voice ? `${lang}/${voice}` : lang;
-  const file = VOICES[key] || VOICES[lang];
-  return file ? path.resolve(MODEL_DIR, file) : null;
+  const server = app.listen(config.port, config.host, () => {
+    logger.info?.(`piper-tts-cc listening on ${config.host}:${config.port}`);
+    logger.info?.(`voices available: ${registry.availableSummary() || "(none)"}`);
+    logger.info?.(
+      `default voice: ${defaultResult.voice.id}; concurrency=${config.maxConcurrency} ` +
+        `queue=${config.maxQueue} prewarm=${config.prewarm} maxText=${config.maxText}`,
+    );
+  });
+
+  let shuttingDown = false;
+  const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logger.info?.(`received ${signal}; shutting down`);
+    runtime.shutdown();
+    app.locals.rateLimiter?.dispose?.();
+    server.close((error) => {
+      if (error) logger.error?.(`server close failed: ${error.message}`);
+      process.exit(error ? 1 : 0);
+    });
+    // Keep-alive connections would otherwise delay close() indefinitely.
+    server.closeIdleConnections?.();
+    // Last-resort bound; exit even if a child refuses to die.
+    const timer = setTimeout(() => process.exit(1), 10_000);
+    timer.unref?.();
+  };
+
+  server.on("error", (error) => {
+    logger.error?.(`server error: ${error.message}`);
+    runtime.shutdown();
+    if (server.listening) {
+      server.close(() => process.exit(1));
+    } else {
+      process.exit(1);
+    }
+  });
+
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
+  process.once("SIGINT", () => shutdown("SIGINT"));
+
+  return { server, runtime, config, registry };
 }
 
-// Piper ships "<model>.onnx.json" next to each model; read its sample rate.
-function modelSampleRate(modelPath) {
+const isEntryPoint =
+  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isEntryPoint) {
   try {
-    const cfg = JSON.parse(readFileSync(modelPath + ".json", "utf8"));
-    return cfg?.audio?.sample_rate || 22050;
-  } catch {
-    return 22050;
-  }
-}
-
-const app = express();
-
-let piperInstance;
-
-app.get("/healthz", (_req, res) => res.json({ ok: true }));
-
-app.get("/say", (req, res) => {
-  const text = String(req.query.text ?? "").slice(0, MAX_TEXT);
-  const lang = String(req.query.lang ?? "en");
-  const voice = req.query.voice ? String(req.query.voice) : undefined;
-  const format = String(req.query.format ?? "dfpwm");
-
-  if (!text) return res.status(400).end("missing text");
-  if (!FORMAT_ARGS[format]) return res.status(400).end("bad format");
-
-  // The resolver is still used if we needed to dynamically spawn, but now we use the warmed default.
-  const model = resolveModel(lang, voice);
-  if (!model) return res.status(404).end(`no voice for ${lang}${voice ? "/" + voice : ""}`);
-  const rate = modelSampleRate(model);
-
-  // ffmpeg still wraps the authenticated output of our long-lived piper process.
-  const ff = spawn(
-    FFMPEG_BIN,
-    [
-      "-hide_banner", "-loglevel", "error",
-      "-f", "s16le", "-ar", String(rate), "-ac", "1", "-i", "pipe:0",
-      "-ar", "48000", "-ac", "1",
-      ...FORMAT_ARGS[format],
-      "pipe:1",
-    ],
-    { stdio: ["pipe", "pipe", "inherit"] },
-  );
-
-  res.setHeader("content-type", "application/octet-stream");
-  piperInstance.stdout.pipe(ff.stdin);
-  ff.stdout.pipe(res);
-
-  const cleanup = () => ff.kill("SIGKILL");
-  req.on("close", cleanup);
-  res.on("close", cleanup);
-
-  ff.on("error", (e) => res.destroyed || res.destroy(e));
-  if (piperInstance && piperInstance.stderr) {
-    /** @ts-ignore */
-    piperInstance.stderr.on('data', (err) => console.error(`Piper error: ${err}`));
-  }
-
-  piperInstance.stdin.write(text + "\n");
-  piperInstance.stdin.end();
-});
-
-app.listen(PORT, () => {
-  const defaultModel = resolveModel("en", undefined);
-  if (!defaultModel) {
-    console.error("Could not resolve default model for warming");
+    startServer();
+  } catch (error) {
+    console.error(`fatal: ${error.message}`);
     process.exit(1);
   }
-  piperInstance = spawn(PIPER_BIN, ["--model", defaultModel, "--output-raw"], {
-    stdio: ["pipe", "pipe", "inherit"],
-  });
-  console.log(`piper-tts-cc listening on :${PORT}`);
-});
+}
